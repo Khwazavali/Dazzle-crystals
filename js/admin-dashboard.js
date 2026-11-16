@@ -146,7 +146,11 @@ async function loadAdminProducts() {
       // Handle Delete click
       deleteButton.addEventListener("click", async () => {
         const confirmed = confirm(
-          `Are you sure you want to delete "${product.name ?? productDoc.id}"?\n\nThis action cannot be undone.`,
+          "Remove this image now?\n\n" +
+            "This action will immediately update the product in Firestore.\n\n" +
+            "IMPORTANT: Any unsaved changes to the product form " +
+            "(name, price, stock, category, or description) will be lost.\n\n" +
+            "Click OK to continue or Cancel to keep editing.",
         );
 
         if (!confirmed) return;
@@ -247,9 +251,302 @@ const editForm = document.getElementById("edit-product-form");
 const cancelEditButton = document.getElementById("cancel-edit");
 
 let editingProductId = null;
+let imagesMarkedForRemoval = new Set();
+let selectedSavedMainImage = null;
+let editImageOrder = [];
+
+function getEditFileKey(file) {
+  return file.name + "_" + file.size + "_" + file.lastModified;
+}
+
+function refreshEditImageOrder() {
+  const container = document.getElementById("edit-all-images-container");
+
+  const mainKey = selectedMainEditImage
+    ? selectedMainEditImage.name +
+      "_" +
+      selectedMainEditImage.size +
+      "_" +
+      selectedMainEditImage.lastModified
+    : selectedSavedMainImage;
+
+  // Remove stale keys for newly deleted images.
+  const cards = [...container.querySelectorAll(".edit-image-card")];
+  const availableKeys = new Set(cards.map((card) => card.dataset.imageKey));
+
+  editImageOrder = editImageOrder.filter((key) => availableKeys.has(key));
+
+  // The selected Main Image must always be first.
+  const mainIndex = editImageOrder.indexOf(mainKey);
+
+  if (mainIndex > 0) {
+    editImageOrder.splice(mainIndex, 1);
+    editImageOrder.unshift(mainKey);
+  }
+
+  editImageOrder.forEach((key, index) => {
+    const card = cards.find((element) => element.dataset.imageKey === key);
+    if (!card) return;
+
+    card.style.order = String(index);
+    card.draggable = index !== 0 && !imagesMarkedForRemoval.has(key);
+
+    card.style.cursor = card.draggable ? "grab" : "default";
+
+    const caption = card.querySelector(".edit-image-caption");
+
+    if (caption) {
+      caption.textContent =
+        index === 0
+          ? "Image 1 — Main Image"
+          : `Image ${index + 1} — Gallery Image`;
+    }
+  });
+}
+
+let draggedEditImageKey = null;
+
+function enableEditImageDragging(wrapper) {
+  wrapper.addEventListener("dragstart", (event) => {
+    if (!wrapper.draggable) {
+      event.preventDefault();
+      return;
+    }
+
+    draggedEditImageKey = wrapper.dataset.imageKey;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", draggedEditImageKey);
+    wrapper.style.opacity = "0.5";
+  });
+
+  wrapper.addEventListener("dragover", (event) => {
+    if (
+      !draggedEditImageKey ||
+      !wrapper.draggable ||
+      draggedEditImageKey === wrapper.dataset.imageKey
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    wrapper.style.outline = "2px dashed #166534";
+  });
+
+  wrapper.addEventListener("dragleave", () => {
+    wrapper.style.outline = "none";
+  });
+
+  wrapper.addEventListener("drop", (event) => {
+    event.preventDefault();
+    wrapper.style.outline = "none";
+
+    const fromIndex = editImageOrder.indexOf(draggedEditImageKey);
+    const toIndex = editImageOrder.indexOf(wrapper.dataset.imageKey);
+
+    // Position 1 is reserved for Main Image.
+    if (fromIndex <= 0 || toIndex <= 0 || fromIndex === toIndex) {
+      return;
+    }
+
+    const [movedImage] = editImageOrder.splice(fromIndex, 1);
+    editImageOrder.splice(toIndex, 0, movedImage);
+
+    refreshEditImageOrder();
+  });
+
+  wrapper.addEventListener("dragend", () => {
+    wrapper.style.opacity = "1";
+    wrapper.style.outline = "none";
+    draggedEditImageKey = null;
+
+    document.querySelectorAll(".edit-image-card").forEach((card) => {
+      card.style.outline = "none";
+    });
+  });
+}
+
+function refreshEditMainButtons() {
+  // Update saved-image Main buttons
+  document
+    .querySelectorAll("#edit-gallery-preview [data-main-image-url]")
+    .forEach((button) => {
+      const isMain =
+        selectedMainEditImage === null &&
+        selectedSavedMainImage === button.dataset.mainImageUrl;
+
+      button.textContent = isMain ? "★ Selected Main" : "☆ Set as Main";
+
+      button.style.background = isMain ? "#166534" : "#222";
+      button.disabled = isMain;
+
+      // Remove the old border-based Main indicator
+      const card = button.closest(".edit-image-card");
+
+      if (card) {
+        card.style.outline = "none";
+        const caption = card.querySelector(".edit-image-caption");
+        if (caption) {
+          caption.textContent = "Saved Image";
+          caption.style.color = "#555";
+        }
+      }
+    });
+
+  // Update new-image Main buttons
+  document
+    .querySelectorAll("#edit-new-images-preview [data-new-main-index]")
+    .forEach((button) => {
+      const index = Number(button.dataset.newMainIndex);
+
+      const isMain =
+        selectedMainEditImage !== null &&
+        selectedMainEditImage === selectedEditImages[index];
+
+      button.textContent = isMain ? "★ Selected Main" : "☆ Set as Main";
+
+      button.style.background = isMain ? "#166534" : "#222";
+      button.disabled = isMain;
+
+      const card = button.closest(".edit-image-card");
+
+      if (card) {
+        card.style.outline = "none";
+        const caption = card.querySelector(".edit-image-caption");
+        if (caption) {
+          caption.textContent = `New Image ${index + 1}`;
+          caption.style.color = "#555";
+        }
+      }
+    });
+  refreshEditImageOrder();
+}
 
 function openEditProduct(productId, product) {
   editingProductId = productId;
+  imagesMarkedForRemoval = new Set();
+  selectedSavedMainImage = product.image;
+  selectedEditImages = [];
+  selectedMainEditImage = null;
+  renderNewEditImages();
+
+  // Display all saved gallery images
+  const galleryPreview = document.getElementById("edit-gallery-preview");
+
+  galleryPreview.replaceChildren();
+
+  const galleryImages = Array.isArray(product.gallery) ? product.gallery : [];
+
+  const allImages = [product.image, ...galleryImages].filter(
+    (url, index, array) =>
+      typeof url === "string" &&
+      url.trim() !== "" &&
+      array.indexOf(url) === index,
+  );
+  editImageOrder = [...allImages];
+
+  allImages.forEach((imageUrl, index) => {
+    const wrapper = document.createElement("div");
+    wrapper.style.position = "relative";
+    wrapper.style.width = "160px";
+    wrapper.classList.add("edit-image-card");
+    wrapper.dataset.imageKey = imageUrl;
+    enableEditImageDragging(wrapper);
+
+    const img = document.createElement("img");
+    img.src = new URL(imageUrl, window.location.href).href;
+    img.alt = `Saved product image ${index + 1}`;
+    img.style.width = "160px";
+    img.style.height = "160px";
+    img.style.objectFit = "cover";
+    img.style.borderRadius = "8px";
+
+    const caption = document.createElement("p");
+    caption.classList.add("edit-image-caption");
+    caption.textContent = `Saved Image ${index + 1}`;
+
+    const mainButton = document.createElement("button");
+
+    mainButton.type = "button";
+    mainButton.textContent = index === 0 ? "★ Current Main" : "☆ Set as Main";
+
+    mainButton.style.background = index === 0 ? "#166534" : "#222";
+    mainButton.style.color = "white";
+    mainButton.style.padding = "8px 10px";
+    mainButton.style.fontSize = "12px";
+    mainButton.style.borderRadius = "6px";
+    mainButton.style.marginTop = "5px";
+
+    mainButton.addEventListener("click", () => {
+      selectedSavedMainImage = imageUrl;
+      selectedMainEditImage = null;
+
+      refreshEditMainButtons();
+    });
+    mainButton.dataset.mainImageUrl = imageUrl;
+
+    const removeButton = document.createElement("button");
+
+    removeButton.type = "button";
+    removeButton.textContent = "×";
+    removeButton.title = "Remove saved image";
+
+    removeButton.style.position = "absolute";
+    removeButton.style.top = "6px";
+    removeButton.style.right = "6px";
+    removeButton.style.background = "#dc2626";
+    removeButton.style.color = "#fff";
+    removeButton.style.border = "none";
+    removeButton.style.borderRadius = "50%";
+    removeButton.style.width = "28px";
+    removeButton.style.height = "28px";
+    removeButton.style.padding = "0";
+    removeButton.style.fontSize = "20px";
+    removeButton.style.cursor = "pointer";
+
+    removeButton.addEventListener("click", () => {
+      const isMarked = imagesMarkedForRemoval.has(imageUrl);
+
+      if (
+        !isMarked &&
+        selectedMainEditImage === null &&
+        selectedSavedMainImage === imageUrl
+      ) {
+        alert("Choose another Main Image before removing this one.");
+        return;
+      }
+
+      if (isMarked) {
+        // Clicking again cancels the removal
+        imagesMarkedForRemoval.delete(imageUrl);
+
+        wrapper.style.opacity = "1";
+        img.style.filter = "none";
+        removeButton.textContent = "×";
+        removeButton.title = "Mark image for removal";
+        caption.style.textDecoration = "none";
+      } else {
+        // Mark this image for removal
+        imagesMarkedForRemoval.add(imageUrl);
+
+        wrapper.style.opacity = "0.45";
+        img.style.filter = "grayscale(100%)";
+        removeButton.textContent = "↶";
+        removeButton.title = "Undo removal";
+        caption.style.textDecoration = "line-through";
+      }
+      refreshEditImageOrder();
+    });
+
+    wrapper.appendChild(img);
+    wrapper.appendChild(removeButton);
+    wrapper.appendChild(caption);
+    wrapper.appendChild(mainButton);
+
+    galleryPreview.appendChild(wrapper);
+  });
+  refreshEditMainButtons();
+
   // Clear the previously selected image
   editImageInput.value = "";
 
@@ -258,12 +555,11 @@ function openEditProduct(productId, product) {
     editPreviewUrl = null;
   }
 
-  // Show the current product's saved image
-  editImagePreview.src = product.image
-    ? new URL(product.image, window.location.href).href
-    : "";
+  // Hide the replacement-image preview until a new file is selected
+  editImagePreview.removeAttribute("src");
+  editImagePreview.hidden = true;
 
-  editImagePreview.hidden = !product.image;
+  document.getElementById("new-edit-image-label").hidden = true;
 
   document.getElementById("edit-name").value = product.name ?? "";
 
@@ -277,6 +573,8 @@ function openEditProduct(productId, product) {
 
   editSection.hidden = false;
   editSection.scrollIntoView({ behavior: "smooth" });
+
+  refreshEditImageOrder();
 }
 
 cancelEditButton.addEventListener("click", () => {
@@ -292,16 +590,12 @@ editForm.addEventListener("submit", async (event) => {
 
   const saveButton = document.getElementById("save-product");
 
-  // Read values from the edit form
   const name = document.getElementById("edit-name").value.trim();
   const price = Number(document.getElementById("edit-price").value);
   const stock = Number(document.getElementById("edit-stock").value);
   const category = document.getElementById("edit-category").value.trim();
   const description = document.getElementById("edit-description").value.trim();
-  // Get the new image selected by the admin
-  const newImageFile = document.getElementById("edit-image").files[0];
 
-  // Validate before sending to Firestore
   if (
     !name ||
     !category ||
@@ -314,87 +608,237 @@ editForm.addEventListener("submit", async (event) => {
     return;
   }
 
+  const newFiles = [...selectedEditImages];
+  const newFileMap = new Map(
+    newFiles.map((file) => [getEditFileKey(file), file]),
+  );
+
+  // Validate every new image before uploading anything.
+  const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+  if (
+    newFiles.some(
+      (file) =>
+        !allowedTypes.includes(file.type) || file.size >= 5 * 1024 * 1024,
+    )
+  ) {
+    alert("Each image must be JPG, PNG, or WebP and smaller than 5 MB.");
+    return;
+  }
+
+  const selectedMainKey = selectedMainEditImage
+    ? getEditFileKey(selectedMainEditImage)
+    : selectedSavedMainImage;
+
+  // Preserve the exact order chosen in the gallery.
+  const orderedKeys = editImageOrder.filter(
+    (key) => !imagesMarkedForRemoval.has(key),
+  );
+
+  if (orderedKeys.length === 0 || !orderedKeys.includes(selectedMainKey)) {
+    alert("Choose a valid Main Image and keep at least one image.");
+    return;
+  }
+
+  // Main Image must always be the first gallery entry.
+  const finalKeys = [
+    selectedMainKey,
+    ...orderedKeys.filter((key) => key !== selectedMainKey),
+  ];
+
   saveButton.disabled = true;
   saveButton.textContent = "Saving...";
 
+  const uploadedRefs = [];
+  let firestoreSaved = false;
+
   try {
-    // Reference the selected Firestore product document
     const productRef = doc(db, "products", editingProductId);
-    // Upload a new image only if the admin selected one
-    let newImageUrl = null;
+    const existingProduct = await getDoc(productRef);
 
-    if (newImageFile) {
-      const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+    if (!existingProduct.exists()) {
+      throw new Error("Product no longer exists.");
+    }
 
-      if (
-        !allowedTypes.includes(newImageFile.type) ||
-        newImageFile.size >= 5 * 1024 * 1024
-      ) {
-        throw new Error("Choose a JPG, PNG, or WebP image smaller than 5 MB.");
-      }
+    const productData = existingProduct.data();
 
-      saveButton.textContent = "Uploading image...";
+    const existingImages = [
+      productData.image,
+      ...(Array.isArray(productData.gallery) ? productData.gallery : []),
+    ].filter(
+      (url, index, array) =>
+        typeof url === "string" &&
+        url.trim() !== "" &&
+        array.indexOf(url) === index,
+    );
 
-      // Generate a unique filename
+    // Prevent overwriting gallery changes made in another session.
+    const savedKeys = editImageOrder.filter((key) => !newFileMap.has(key));
+
+    if (
+      existingImages.length !== savedKeys.length ||
+      !existingImages.every((url) => savedKeys.includes(url))
+    ) {
+      throw new Error(
+        "This product's images changed since you opened it. " +
+          "Cancel and reopen Edit Product before saving.",
+      );
+    }
+
+    // Upload all new images, not just the first one.
+    const uploadedUrls = new Map();
+
+    for (const file of newFiles) {
+      const fileKey = getEditFileKey(file);
+
+      if (!finalKeys.includes(fileKey)) continue;
+
       const extension =
-        newImageFile.type === "image/png"
+        file.type === "image/png"
           ? "png"
-          : newImageFile.type === "image/webp"
+          : file.type === "image/webp"
             ? "webp"
             : "jpg";
 
-      const imageName = `${crypto.randomUUID()}.${extension}`;
+      const imageRef = ref(
+        storage,
+        `products/${crypto.randomUUID()}.${extension}`,
+      );
 
-      // Upload to Firebase Storage
-      const imageRef = ref(storage, `products/${imageName}`);
+      saveButton.textContent = `Uploading image ${uploadedUrls.size + 1}...`;
 
-      await uploadBytes(imageRef, newImageFile, {
-        contentType: newImageFile.type,
+      await uploadBytes(imageRef, file, {
+        contentType: file.type,
       });
 
-      // Retrieve the uploaded image URL
-      newImageUrl = await getDownloadURL(imageRef);
+      // Track uploaded files for cleanup if saving fails.
+      uploadedRefs.push(imageRef);
 
-      console.log("New product image uploaded:", newImageUrl);
+      const downloadUrl = await getDownloadURL(imageRef);
+      uploadedUrls.set(fileKey, downloadUrl);
     }
 
-    // Prepare the product fields to update
-    const updatedData = {
-      name: name,
-      price: price,
-      stock: stock,
-      collection: category,
-      description: description,
-    };
+    // Convert the ordered gallery keys into real image URLs.
+    const finalGallery = finalKeys.map((key) => uploadedUrls.get(key) ?? key);
 
-    // Update the image only if a new one was uploaded
-    if (newImageUrl) {
-      updatedData.image = newImageUrl;
-
-      // Preserve existing gallery images and add the new image
-      const existingProduct = await getDoc(productRef);
-      const existingGallery = existingProduct.data()?.gallery ?? [];
-
-      updatedData.gallery = [
-        newImageUrl,
-        ...existingGallery.filter((url) => url !== newImageUrl),
-      ];
+    if (
+      finalGallery.some(
+        (url) =>
+          typeof url !== "string" ||
+          (!existingImages.includes(url) &&
+            ![...uploadedUrls.values()].includes(url)),
+      )
+    ) {
+      throw new Error("Unable to resolve an image in the gallery.");
     }
 
-    // Save changes to Firestore
-    await updateDoc(productRef, updatedData);
+    saveButton.textContent = "Saving to Firestore...";
 
-    alert("Product updated successfully!");
+    // Recheck the gallery inside a transaction before writing.
+    await runTransaction(db, async (transaction) => {
+      const latestSnapshot = await transaction.get(productRef);
 
-    // Close the form
+      if (!latestSnapshot.exists()) {
+        throw new Error("Product no longer exists.");
+      }
+
+      const latestData = latestSnapshot.data();
+
+      const latestImages = [
+        latestData.image,
+        ...(Array.isArray(latestData.gallery) ? latestData.gallery : []),
+      ].filter(
+        (url, index, array) =>
+          typeof url === "string" &&
+          url.trim() !== "" &&
+          array.indexOf(url) === index,
+      );
+
+      if (
+        latestImages.length !== existingImages.length ||
+        !latestImages.every((url) => existingImages.includes(url))
+      ) {
+        throw new Error(
+          "Product images changed during saving. Reopen Edit Product.",
+        );
+      }
+
+      transaction.update(productRef, {
+        name,
+        price,
+        stock,
+        collection: category,
+        description,
+        image: finalGallery[0],
+        gallery: finalGallery,
+      });
+    });
+
+    firestoreSaved = true;
+
+    // Firestore now references the correct images.
+    // Clean up saved images removed from this product.
+    const removedUrls = existingImages.filter(
+      (url) => !finalGallery.includes(url),
+    );
+
+    const cleanupFailures = [];
+
+    for (const imageUrl of removedUrls) {
+      try {
+        await deleteUnusedProductImage(imageUrl);
+      } catch (error) {
+        console.error("Storage cleanup failed:", imageUrl, error);
+        cleanupFailures.push(imageUrl);
+      }
+    }
+
+    // Clear temporary previews after successful saving.
+    editNewPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+    editNewPreviewUrls = [];
+    selectedEditImages = [];
+    selectedMainEditImage = null;
+    editImageOrder = [];
+    imagesMarkedForRemoval.clear();
+
     editingProductId = null;
     editForm.reset();
     editSection.hidden = true;
 
-    // Refresh the inventory table
-    await loadAdminProducts();
+    try {
+      await loadAdminProducts();
+    } catch (refreshError) {
+      console.error("Inventory refresh failed:", refreshError);
+    }
+
+    if (cleanupFailures.length > 0) {
+      alert(
+        "Product saved successfully, but " +
+          cleanupFailures.length +
+          " removed image(s) could not be cleaned up from Storage. " +
+          "Check the browser console.",
+      );
+    } else {
+      alert("Product and image gallery saved successfully!");
+    }
   } catch (error) {
-    console.error("Error updating product:", error);
+    console.error("Error saving product:", error);
+
+    // Only roll back new uploads if Firestore was not updated.
+    if (!firestoreSaved) {
+      for (const imageRef of uploadedRefs) {
+        try {
+          await deleteObject(imageRef);
+        } catch (cleanupError) {
+          console.error(
+            "Failed to roll back uploaded image:",
+            imageRef.fullPath,
+            cleanupError,
+          );
+        }
+      }
+    }
+
     alert("Unable to save product: " + error.message);
   } finally {
     saveButton.disabled = false;
@@ -415,8 +859,8 @@ addProductForm.addEventListener("submit", async (event) => {
   const category = document.getElementById("add-category").value.trim();
   const description = document.getElementById("add-description").value.trim();
 
-  // Read the selected file, not the file input's text value
-  const imageFile = document.getElementById("add-image").files[0];
+  // Get all images selected by the admin
+  const imageFiles = Array.from(document.getElementById("add-image").files);
 
   const price = Number(priceText);
   const stock = Number(stockText);
@@ -424,7 +868,7 @@ addProductForm.addEventListener("submit", async (event) => {
   if (
     !name ||
     !category ||
-    !imageFile ||
+    imageFiles.length === 0 ||
     priceText === "" ||
     stockText === "" ||
     !Number.isFinite(price) ||
@@ -438,12 +882,13 @@ addProductForm.addEventListener("submit", async (event) => {
 
   const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
 
-  if (
-    !allowedTypes.includes(imageFile.type) ||
-    imageFile.size >= 5 * 1024 * 1024
-  ) {
+  const invalidImage = imageFiles.some(
+    (file) => !allowedTypes.includes(file.type) || file.size >= 5 * 1024 * 1024,
+  );
+
+  if (invalidImage) {
     addProductMessage.textContent =
-      "Choose a JPG, PNG, or WebP image smaller than 5 MB.";
+      "Each image must be JPG, PNG, or WebP and smaller than 5 MB.";
     return;
   }
 
@@ -471,25 +916,32 @@ addProductForm.addEventListener("submit", async (event) => {
       throw new Error("A product with this name already exists.");
     }
 
-    // Generate a unique image filename
-    const extension =
-      imageFile.type === "image/png"
-        ? "png"
-        : imageFile.type === "image/webp"
-          ? "webp"
-          : "jpg";
+    const imageUrls = [];
 
-    const imageName = `${crypto.randomUUID()}.${extension}`;
+    // Upload each selected image to Firebase Storage
+    for (const imageFile of imageFiles) {
+      const extension =
+        imageFile.type === "image/png"
+          ? "png"
+          : imageFile.type === "image/webp"
+            ? "webp"
+            : "jpg";
 
-    // Upload the file to Firebase Storage
-    const imageRef = ref(storage, `products/${imageName}`);
+      const imageName = `${crypto.randomUUID()}.${extension}`;
 
-    await uploadBytes(imageRef, imageFile, {
-      contentType: imageFile.type,
-    });
+      const imageRef = ref(storage, `products/${imageName}`);
 
-    // Get the URL that the website can use
-    const imageUrl = await getDownloadURL(imageRef);
+      await uploadBytes(imageRef, imageFile, {
+        contentType: imageFile.type,
+      });
+
+      const downloadUrl = await getDownloadURL(imageRef);
+
+      imageUrls.push(downloadUrl);
+    }
+
+    // The first selected image becomes the main image
+    const imageUrl = imageUrls[0];
 
     addProductButton.textContent = "Saving...";
     addProductMessage.textContent = "Saving product to Firestore...";
@@ -510,7 +962,7 @@ addProductForm.addEventListener("submit", async (event) => {
         collection: category,
         description,
         image: imageUrl,
-        gallery: [imageUrl],
+        gallery: imageUrls,
         featured: false,
       });
     });
@@ -518,14 +970,8 @@ addProductForm.addEventListener("submit", async (event) => {
     addProductMessage.textContent = "Product added successfully!";
     addProductForm.reset();
 
-    // Clear the image preview
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      previewUrl = null;
-    }
-
-    imagePreview.removeAttribute("src");
-    imagePreview.hidden = true;
+    clearAddImagePreviews();
+    selectedImages = [];
 
     await loadAdminProducts();
   } catch (error) {
@@ -538,46 +984,269 @@ addProductForm.addEventListener("submit", async (event) => {
 });
 
 const imageInput = document.getElementById("add-image");
-const imagePreview = document.getElementById("add-image-preview");
+const imagesPreview = document.getElementById("add-images-preview");
 
-let previewUrl = null;
+let previewUrls = [];
+let selectedImages = [];
 
+function clearAddImagePreviews() {
+  previewUrls.forEach((url) => URL.revokeObjectURL(url));
+  previewUrls = [];
+  imagesPreview.replaceChildren();
+}
+
+function syncSelectedImages() {
+  const dataTransfer = new DataTransfer();
+
+  selectedImages.forEach((file) => {
+    dataTransfer.items.add(file);
+  });
+
+  imageInput.files = dataTransfer.files;
+}
+
+function renderSelectedImages() {
+  // Clear old previews and release their temporary URLs
+  clearAddImagePreviews();
+
+  selectedImages.forEach((file, index) => {
+    const url = URL.createObjectURL(file);
+    previewUrls.push(url);
+
+    const wrapper = document.createElement("div");
+    wrapper.style.position = "relative";
+    wrapper.style.width = "160px";
+    wrapper.classList.add("edit-image-card");
+    wrapper.style.cursor = "pointer";
+    wrapper.style.borderRadius = "8px";
+
+    // Image preview
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = `Product image ${index + 1}`;
+    img.style.width = "160px";
+    img.style.height = "160px";
+    img.style.objectFit = "cover";
+    img.style.borderRadius = "8px";
+
+    // Image label
+    const caption = document.createElement("p");
+    caption.textContent =
+      index === 0 ? "Main Image" : `Gallery Image ${index + 1}`;
+
+    // Red remove button
+    const removeButton = document.createElement("button");
+
+    removeButton.type = "button";
+    removeButton.textContent = "×";
+    removeButton.title = "Remove image";
+
+    removeButton.style.position = "absolute";
+    removeButton.style.top = "6px";
+    removeButton.style.right = "6px";
+    removeButton.style.background = "#dc2626";
+    removeButton.style.color = "#fff";
+    removeButton.style.border = "none";
+    removeButton.style.borderRadius = "50%";
+    removeButton.style.width = "28px";
+    removeButton.style.height = "28px";
+    removeButton.style.padding = "0";
+    removeButton.style.fontSize = "20px";
+    removeButton.style.cursor = "pointer";
+
+    removeButton.addEventListener("click", () => {
+      // Remove only the clicked image
+      selectedImages.splice(index, 1);
+
+      // Update the file input
+      syncSelectedImages();
+
+      // Rebuild the previews and image numbering
+      renderSelectedImages();
+    });
+
+    wrapper.appendChild(img);
+    wrapper.appendChild(removeButton);
+    wrapper.appendChild(caption);
+
+    imagesPreview.appendChild(wrapper);
+  });
+}
+
+// Handle new files selected by the admin
 imageInput.addEventListener("change", () => {
-  // Release any previous preview URL
-  if (previewUrl) {
-    URL.revokeObjectURL(previewUrl);
-    previewUrl = null;
-  }
-
-  const file = imageInput.files[0];
-
-  if (!file) {
-    imagePreview.hidden = true;
-    imagePreview.removeAttribute("src");
-    return;
-  }
+  const newFiles = Array.from(imageInput.files);
 
   const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
 
-  if (!allowedTypes.includes(file.type) || file.size >= 5 * 1024 * 1024) {
-    alert("Choose a JPG, PNG, or WebP image smaller than 5 MB.");
-    imageInput.value = "";
-    imagePreview.hidden = true;
-    imagePreview.removeAttribute("src");
+  const invalidFile = newFiles.some(
+    (file) => !allowedTypes.includes(file.type) || file.size >= 5 * 1024 * 1024,
+  );
+
+  if (invalidFile) {
+    alert("Each image must be JPG, PNG, or WebP and smaller than 5 MB.");
+    syncSelectedImages();
     return;
   }
 
-  previewUrl = URL.createObjectURL(file);
-  imagePreview.src = previewUrl;
-  imagePreview.hidden = false;
+  // Avoid adding the same File object twice
+  for (const file of newFiles) {
+    if (!selectedImages.includes(file)) {
+      selectedImages.push(file);
+    }
+  }
+
+  syncSelectedImages();
+  renderSelectedImages();
+});
+imageInput.addEventListener("click", () => {
+  imageInput.value = "";
 });
 
 const editImageInput = document.getElementById("edit-image");
 const editImagePreview = document.getElementById("edit-image-preview");
 
 let editPreviewUrl = null;
+let selectedEditImages = [];
+let selectedMainEditImage = null;
+let editNewPreviewUrls = [];
+
+function renderNewEditImages() {
+  const container = document.getElementById("edit-new-images-preview");
+
+  // Remove previous previews and release temporary URLs
+  editNewPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+  editNewPreviewUrls = [];
+
+  container.replaceChildren();
+
+  selectedEditImages.forEach((file, index) => {
+    const previewUrl = URL.createObjectURL(file);
+    editNewPreviewUrls.push(previewUrl);
+
+    const wrapper = document.createElement("div");
+    wrapper.style.position = "relative";
+    wrapper.style.width = "160px";
+    wrapper.classList.add("edit-image-card");
+    const imageKey = file.name + "_" + file.size + "_" + file.lastModified;
+    wrapper.dataset.imageKey = imageKey;
+    enableEditImageDragging(wrapper);
+    wrapper.style.cursor = "pointer";
+    wrapper.style.borderRadius = "8px";
+
+    const img = document.createElement("img");
+    img.src = previewUrl;
+    img.alt = file.name;
+    img.style.width = "160px";
+    img.style.height = "160px";
+    img.style.objectFit = "cover";
+    img.style.borderRadius = "8px";
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.textContent = "×";
+    removeButton.title = "Remove selected image";
+
+    removeButton.style.position = "absolute";
+    removeButton.style.top = "6px";
+    removeButton.style.right = "6px";
+    removeButton.style.background = "#dc2626";
+    removeButton.style.color = "white";
+    removeButton.style.borderRadius = "50%";
+    removeButton.style.width = "28px";
+    removeButton.style.height = "28px";
+    removeButton.style.padding = "0";
+
+    removeButton.addEventListener("click", () => {
+      if (selectedMainEditImage === file) {
+        selectedMainEditImage = null;
+      }
+
+      selectedEditImages.splice(index, 1);
+
+      editImageOrder = editImageOrder.filter((key) => key !== imageKey);
+
+      renderNewEditImages();
+    });
+
+    const caption = document.createElement("p");
+    caption.classList.add("edit-image-caption");
+    caption.textContent = `New Image ${index + 1}`;
+
+    const mainButton = document.createElement("button");
+
+    mainButton.type = "button";
+
+    const isSelectedMain = selectedMainEditImage === file;
+
+    mainButton.textContent = isSelectedMain
+      ? "★ Selected Main"
+      : "☆ Set as Main";
+
+    mainButton.style.background = isSelectedMain ? "#166534" : "#222";
+    mainButton.style.color = "white";
+    mainButton.style.padding = "8px 10px";
+    mainButton.style.fontSize = "12px";
+    mainButton.style.borderRadius = "6px";
+    mainButton.style.marginTop = "5px";
+
+    mainButton.dataset.newMainIndex = String(index);
+
+    mainButton.addEventListener("click", () => {
+      selectedMainEditImage = file;
+
+      refreshEditMainButtons();
+    });
+
+    wrapper.appendChild(img);
+    wrapper.appendChild(removeButton);
+    wrapper.appendChild(caption);
+    wrapper.appendChild(mainButton);
+
+    container.appendChild(wrapper);
+  });
+
+  document.getElementById("new-edit-image-label").hidden =
+    selectedEditImages.length === 0;
+  refreshEditMainButtons();
+  refreshEditImageOrder();
+}
 
 editImageInput.addEventListener("change", () => {
+  const newImageLabel = document.getElementById("new-edit-image-label");
+
+  const newFiles = Array.from(editImageInput.files);
+
+  const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+  const invalidFile = newFiles.some(
+    (file) => !allowedTypes.includes(file.type) || file.size >= 5 * 1024 * 1024,
+  );
+
+  if (invalidFile) {
+    alert("Each image must be JPG, PNG, or WebP and smaller than 5 MB.");
+    editImageInput.value = "";
+    return;
+  }
+
+  for (const file of newFiles) {
+    const alreadySelected = selectedEditImages.some(
+      (existing) =>
+        existing.name === file.name &&
+        existing.size === file.size &&
+        existing.lastModified === file.lastModified,
+    );
+
+    if (!alreadySelected) {
+      selectedEditImages.push(file);
+      editImageOrder.push(
+        file.name + "_" + file.size + "_" + file.lastModified,
+      );
+    }
+  }
+  renderNewEditImages();
+
+  // Clear previous temporary preview
   if (editPreviewUrl) {
     URL.revokeObjectURL(editPreviewUrl);
     editPreviewUrl = null;
@@ -585,25 +1254,30 @@ editImageInput.addEventListener("change", () => {
 
   const file = editImageInput.files[0];
 
+  // No image selected
   if (!file) {
     editImagePreview.hidden = true;
     editImagePreview.removeAttribute("src");
+    newImageLabel.hidden = true;
     return;
   }
 
-  const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
-
+  // Validate image
   if (!allowedTypes.includes(file.type) || file.size >= 5 * 1024 * 1024) {
     alert("Choose a JPG, PNG, or WebP image smaller than 5 MB.");
+
     editImageInput.value = "";
     editImagePreview.hidden = true;
     editImagePreview.removeAttribute("src");
+    newImageLabel.hidden = true;
     return;
   }
 
+  // Display newly selected image
   editPreviewUrl = URL.createObjectURL(file);
-  editImagePreview.src = editPreviewUrl;
-  editImagePreview.hidden = false;
+
+  // Multiple-image previews are handled by renderNewEditImages().
+  editImagePreview.hidden = true;
 });
 
 function isFirebaseStorageImage(imageUrl) {
@@ -622,4 +1296,39 @@ function isFirebaseStorageImage(imageUrl) {
   } catch (error) {
     return false;
   }
+}
+
+async function deleteUnusedProductImage(imageUrl) {
+  // Never delete local images or unrelated URLs
+  if (!isFirebaseStorageImage(imageUrl)) {
+    return;
+  }
+
+  // Check whether any product still references this image
+  const snapshot = await getDocs(collection(db, "products"));
+
+  let isStillUsed = false;
+
+  snapshot.forEach((productDoc) => {
+    const product = productDoc.data();
+
+    const imageUrls = [
+      product.image,
+      ...(Array.isArray(product.gallery) ? product.gallery : []),
+    ];
+
+    if (imageUrls.includes(imageUrl)) {
+      isStillUsed = true;
+    }
+  });
+
+  if (isStillUsed) {
+    console.log("Image is still used by a product. Skipping deletion.");
+    return;
+  }
+
+  // Delete the unused image from Firebase Storage
+  await deleteObject(ref(storage, imageUrl));
+
+  console.log("Unused product image deleted from Storage:", imageUrl);
 }

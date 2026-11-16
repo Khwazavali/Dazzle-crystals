@@ -197,20 +197,30 @@
               type="file"
               id="edit-image"
               accept="image/jpeg,image/png,image/webp"
+              multiple
             />
 
-            <img
-              id="edit-image-preview"
-              alt="Product image preview"
-              hidden
+            <p style="font-size: 13px; color: #666; margin: 0">
+              Select one or more images. You will be able to choose the main
+              image before saving.
+            </p>
+
+            <p id="new-edit-image-label" hidden>New Image Preview</p>
+            <div
+              id="edit-all-images-container"
               style="
-                width: 160px;
-                height: 160px;
-                object-fit: cover;
-                border-radius: 8px;
-                border: 1px solid #ddd;
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px;
+                align-items: flex-start;
               "
-            />
+            >
+              <div id="edit-gallery-preview" style="display: contents"></div>
+
+              <div id="edit-new-images-preview" style="display: contents"></div>
+            </div>
+
+            <img id="edit-image-preview" hidden />
 
             <div style="margin-top: 20px">
               <button type="button" id="cancel-edit">Cancel</button>
@@ -249,22 +259,14 @@
               type="file"
               id="add-image"
               accept="image/jpeg,image/png,image/webp"
+              multiple
               required
             />
 
-            <img
-              id="add-image-preview"
-              alt="Selected product preview"
-              hidden
-              style="
-                width: 160px;
-                height: 160px;
-                object-fit: cover;
-                border-radius: 8px;
-                border: 1px solid #ddd;
-              "
-            />
-
+            <div
+              id="add-images-preview"
+              style="display: flex; flex-wrap: wrap; gap: 12px"
+            ></div>
             <button type="submit" id="add-product-button">Add Product</button>
 
             <p id="add-product-message" role="status"></p>
