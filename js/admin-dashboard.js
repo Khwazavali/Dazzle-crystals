@@ -988,6 +988,7 @@ const imagesPreview = document.getElementById("add-images-preview");
 
 let previewUrls = [];
 let selectedImages = [];
+let selectedAddMainImage = null;
 
 function clearAddImagePreviews() {
   previewUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -1005,6 +1006,72 @@ function syncSelectedImages() {
   imageInput.files = dataTransfer.files;
 }
 
+let draggedAddImage = null;
+
+function enableAddImageDragging(wrapper, file) {
+  wrapper.addEventListener("dragstart", (event) => {
+    const fromIndex = selectedImages.indexOf(file);
+
+    // Main Image cannot be dragged.
+    if (fromIndex <= 0) {
+      event.preventDefault();
+      return;
+    }
+
+    draggedAddImage = file;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", "add-image");
+    wrapper.style.opacity = "0.5";
+  });
+
+  wrapper.addEventListener("dragover", (event) => {
+    const targetIndex = selectedImages.indexOf(file);
+
+    if (!draggedAddImage || targetIndex <= 0 || draggedAddImage === file) {
+      return;
+    }
+
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    wrapper.style.outline = "2px dashed #166534";
+  });
+
+  wrapper.addEventListener("dragleave", () => {
+    wrapper.style.outline = "none";
+  });
+
+  wrapper.addEventListener("drop", (event) => {
+    event.preventDefault();
+    wrapper.style.outline = "none";
+
+    const fromIndex = selectedImages.indexOf(draggedAddImage);
+    const toIndex = selectedImages.indexOf(file);
+
+    // Keep Main Image locked at position 1.
+    if (fromIndex <= 0 || toIndex <= 0 || fromIndex === toIndex) {
+      return;
+    }
+
+    const [movedImage] = selectedImages.splice(fromIndex, 1);
+    selectedImages.splice(toIndex, 0, movedImage);
+
+    draggedAddImage = null;
+
+    syncSelectedImages();
+    renderSelectedImages();
+  });
+
+  wrapper.addEventListener("dragend", () => {
+    wrapper.style.opacity = "1";
+    wrapper.style.outline = "none";
+    draggedAddImage = null;
+
+    imagesPreview.querySelectorAll(".edit-image-card").forEach((card) => {
+      card.style.outline = "none";
+    });
+  });
+}
+
 function renderSelectedImages() {
   // Clear old previews and release their temporary URLs
   clearAddImagePreviews();
@@ -1020,9 +1087,15 @@ function renderSelectedImages() {
     wrapper.style.cursor = "pointer";
     wrapper.style.borderRadius = "8px";
 
+    wrapper.draggable = index !== 0;
+    wrapper.style.cursor = wrapper.draggable ? "grab" : "default";
+
+    enableAddImageDragging(wrapper, file);
+
     // Image preview
     const img = document.createElement("img");
     img.src = url;
+    img.draggable = false;
     img.alt = `Product image ${index + 1}`;
     img.style.width = "160px";
     img.style.height = "160px";
@@ -1033,6 +1106,33 @@ function renderSelectedImages() {
     const caption = document.createElement("p");
     caption.textContent =
       index === 0 ? "Main Image" : `Gallery Image ${index + 1}`;
+
+    // Main Image selection button
+    const mainButton = document.createElement("button");
+    mainButton.type = "button";
+
+    const isMain = index === 0;
+
+    mainButton.textContent = isMain ? "★ Selected Main" : "☆ Set as Main";
+
+    mainButton.style.background = isMain ? "#166534" : "#222";
+    mainButton.style.color = "white";
+    mainButton.style.padding = "8px 10px";
+    mainButton.style.fontSize = "12px";
+    mainButton.style.borderRadius = "6px";
+    mainButton.style.marginTop = "5px";
+    mainButton.disabled = isMain;
+
+    mainButton.addEventListener("click", () => {
+      selectedAddMainImage = file;
+
+      // Move the selected image to position 1.
+      selectedImages.splice(index, 1);
+      selectedImages.unshift(file);
+
+      syncSelectedImages();
+      renderSelectedImages();
+    });
 
     // Red remove button
     const removeButton = document.createElement("button");
@@ -1068,6 +1168,7 @@ function renderSelectedImages() {
     wrapper.appendChild(img);
     wrapper.appendChild(removeButton);
     wrapper.appendChild(caption);
+    wrapper.appendChild(mainButton);
 
     imagesPreview.appendChild(wrapper);
   });
