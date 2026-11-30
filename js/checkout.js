@@ -1,7 +1,7 @@
 import { addOrder } from "./orders-firestore.js";
-import { clearCart } from "./cart-firestore.js";
+import { loadCart, clearCart } from "./cart-firestore.js";
 
-document.addEventListener("DOMContentLoaded", function () {
+document.addEventListener("DOMContentLoaded", async function () {
   const name = document.getElementById("name");
   const email = document.getElementById("email");
   const phone = document.getElementById("phone");
@@ -36,7 +36,20 @@ document.addEventListener("DOMContentLoaded", function () {
 
   const cartKey = currentUser ? `cart_${currentUser.email}` : "cart_guest";
 
-  let cart = JSON.parse(localStorage.getItem(cartKey)) || [];
+  let cart = currentUser?.uid
+    ? []
+    : JSON.parse(localStorage.getItem(cartKey)) || [];
+
+  if (currentUser?.uid) {
+    try {
+      cart = await loadCart(currentUser.uid);
+    } catch (error) {
+      console.error("Failed to load checkout cart:", error);
+      alert("Unable to load your cart. Please try again.");
+      window.location.href = "cart.html";
+      return;
+    }
+  }
 
   const cartCount = document.getElementById("cart-count");
 
@@ -191,20 +204,19 @@ document.addEventListener("DOMContentLoaded", function () {
   const stepIndicator3 = document.getElementById("step-indicator-3");
   const orderIdText = document.getElementById("order-id");
 
+  let isPlacingOrder = false;
+
   payBtn.addEventListener("click", async function () {
-    // hide BOTH previous steps
-    step1.style.display = "none";
-    step2.style.display = "none";
+    if (isPlacingOrder) return;
 
-    // show success step
-    step3.style.display = "block";
+    // Orders require a signed-in customer
+    if (!currentUser?.uid) {
+      alert("Please sign in before placing your order.");
+      return;
+    }
 
-    document.querySelector(".checkout-summary").style.display = "none";
-
-    // update stepper
-    stepIndicator2.classList.remove("active");
-    stepIndicator3.classList.add("active");
-
+    isPlacingOrder = true;
+    payBtn.disabled = true;
     // generate random order id
     const orderId = "ORD" + Math.floor(Math.random() * 1000000);
     orderIdText.textContent = orderId;
@@ -250,27 +262,54 @@ document.addEventListener("DOMContentLoaded", function () {
       : "orders_guest";
 
     if (currentUser?.uid) {
-      addOrder(currentUser.uid, orderData);
+      try {
+        await addOrder(currentUser.uid, orderData);
+      } catch (error) {
+        console.error("Failed to save order:", error);
+        alert("Unable to place your order. Please try again.");
+
+        isPlacingOrder = false;
+        payBtn.disabled = false;
+        return;
+      }
     }
 
-    // clear cart
-    localStorage.setItem(cartKey, JSON.stringify([]));
+    // Clear cart only after the order has been saved
+    let cartCleared = false;
+
+    try {
+      await clearCart(currentUser.uid);
+
+      localStorage.setItem(cartKey, JSON.stringify([]));
+      cartCleared = true;
+    } catch (error) {
+      console.error("Order saved, but cart cleanup failed:", error);
+      alert(
+        "Your order was placed successfully, but your cart could not be cleared.",
+      );
+    }
 
     const cartCount = document.getElementById("cart-count");
 
-    if (currentUser?.uid) {
-      await clearCart(currentUser.uid);
-    }
-
-    if (cartCount) {
+    if (cartCleared && cartCount) {
       cartCount.textContent = "0";
     }
 
     const mobileCartCount = document.getElementById("mobile-cart-count");
 
-    if (mobileCartCount) {
+    if (cartCleared && mobileCartCount) {
       mobileCartCount.textContent = "0";
     }
+
+    // Show order confirmation after saving and clearing the cart
+    step1.style.display = "none";
+    step2.style.display = "none";
+    step3.style.display = "block";
+
+    document.querySelector(".checkout-summary").style.display = "none";
+
+    stepIndicator2.classList.remove("active");
+    stepIndicator3.classList.add("active");
   });
 
   // =========================
