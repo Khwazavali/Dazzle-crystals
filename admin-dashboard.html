@@ -127,6 +127,36 @@
       </header>
 
       <main>
+        <!-- ADMIN DASHBOARD NAVIGATION -->
+        <nav
+          id="admin-navigation"
+          style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 25px"
+        >
+          <button
+            type="button"
+            id="nav-inventory"
+            style="background: #222; color: white"
+          >
+            Product Inventory
+          </button>
+
+          <button
+            type="button"
+            id="nav-add-product"
+            style="background: #222; color: white"
+          >
+            Add New Product
+          </button>
+
+          <button
+            type="button"
+            id="nav-orders"
+            style="background: #222; color: white"
+          >
+            Customer Orders
+          </button>
+        </nav>
+
         <div class="welcome-card">
           <h2>Welcome, Admin!</h2>
           <p>Manage your Dazzle Crystals store.</p>
@@ -164,6 +194,27 @@
 
               <tbody id="products-list"></tbody>
             </table>
+          </div>
+
+          <!-- PRODUCT INVENTORY PAGINATION -->
+          <div
+            id="inventory-pagination"
+            style="
+              display: flex;
+              justify-content: space-between;
+              align-items: center;
+              flex-wrap: wrap;
+              gap: 12px;
+              margin-top: 20px;
+            "
+            hidden
+          >
+            <p id="inventory-page-info" style="margin: 0"></p>
+
+            <div
+              id="inventory-page-buttons"
+              style="display: flex; gap: 8px; flex-wrap: wrap"
+            ></div>
           </div>
         </section>
 
@@ -271,6 +322,67 @@
 
             <p id="add-product-message" role="status"></p>
           </form>
+        </section>
+
+        <!-- ADMIN ORDERS MANAGEMENT -->
+        <section
+          id="admin-orders-section"
+          class="welcome-card"
+          style="margin-top: 25px"
+        >
+          <h2>Customer Orders</h2>
+
+          <p id="admin-orders-message">
+            Order management will be available soon.
+          </p>
+
+          <div style="overflow-x: auto">
+            <table
+              id="admin-orders-table"
+              border="1"
+              cellpadding="12"
+              cellspacing="0"
+              style="width: 100%; border-collapse: collapse"
+              hidden
+            >
+              <thead>
+                <tr>
+                  <th>Order ID</th>
+                  <th>Customer</th>
+                  <th>Date</th>
+                  <th>Total</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+
+              <tbody id="admin-orders-list"></tbody>
+            </table>
+          </div>
+          <!-- CUSTOMER ORDER DETAILS -->
+          <div
+            id="admin-order-details"
+            style="
+              margin-top: 25px;
+              padding: 20px;
+              border: 1px solid #ddd;
+              border-radius: 10px;
+              background: #fafafa;
+            "
+            hidden
+          >
+            <h3>Order Details</h3>
+
+            <div id="admin-order-details-content"></div>
+
+            <button
+              type="button"
+              id="close-order-details"
+              style="margin-top: 20px; background: #222; color: white"
+            >
+              Close Details
+            </button>
+          </div>
         </section>
       </main>
     </div>

@@ -185,37 +185,57 @@ signinFormElement.addEventListener("submit", async (e) => {
 });
 
 const signinButton = document.getElementById("signin-btn");
-
 const signinText = document.getElementById("signin-text");
 
-const currentUser = JSON.parse(localStorage.getItem("currentUser"));
+// Listen for Firebase Authentication state changes
+onAuthStateChanged(auth, async (firebaseUser) => {
+  if (firebaseUser) {
+    try {
+      const userRef = doc(db, "users", firebaseUser.uid);
+      const docSnap = await getDoc(userRef);
 
-if (currentUser && currentUser.uid) {
-  const userRef = doc(db, "users", currentUser.uid);
+      if (auth.currentUser?.uid !== firebaseUser.uid) return;
 
-  getDoc(userRef).then((docSnap) => {
-    if (docSnap.exists()) {
-      const userData = docSnap.data();
+      if (docSnap.exists()) {
+        const userData = docSnap.data();
 
-      const initials =
-        userData.firstName.charAt(0) +
-        userData.lastName.charAt(0);
+        const firstName = userData.firstName || "";
+        const lastName = userData.lastName || "";
 
-      signinText.textContent = initials.toUpperCase();
+        const initials = (
+          firstName.charAt(0) + lastName.charAt(0)
+        ).toUpperCase();
+
+        signinText.textContent = initials || "Account";
+      } else {
+        signinText.textContent = "Account";
+      }
 
       signinButton.classList.add("logged-in");
 
       localStorage.setItem(
         "currentUser",
         JSON.stringify({
-          ...currentUser,
-          firstName: userData.firstName,
-          lastName: userData.lastName,
+          uid: firebaseUser.uid,
+          email: firebaseUser.email,
+          ...(docSnap.exists() ? docSnap.data() : {}),
         }),
       );
+    } catch (error) {
+      console.error("Unable to load user profile:", error);
+
+      // User is still authenticated even if profile loading fails
+      if (auth.currentUser?.uid !== firebaseUser.uid) return;
+
+      signinText.textContent = "Account";
+      signinButton.classList.add("logged-in");
     }
-  });
-}
+  } else {
+    signinText.textContent = "Sign In";
+    signinButton.classList.remove("logged-in");
+    localStorage.removeItem("currentUser");
+  }
+});
 
 // =========================
 // ACCOUNT DROPDOWN
@@ -237,12 +257,18 @@ document.addEventListener("click", (e) => {
 
 const logoutBtn = document.getElementById("logout-btn");
 
-logoutBtn.addEventListener("click", () => {
-  // REMOVE CURRENT USER
+logoutBtn.addEventListener("click", async () => {
+  try {
+    // Sign out from Firebase Authentication
+    await signOut(auth);
 
-  localStorage.removeItem("currentUser");
+    // Remove locally stored user information
+    localStorage.removeItem("currentUser");
 
-  // REFRESH PAGE
-
-  location.reload();
+    // Refresh the website
+    location.reload();
+  } catch (error) {
+    console.error("Logout failed:", error);
+    alert("Unable to sign out. Please try again.");
+  }
 });

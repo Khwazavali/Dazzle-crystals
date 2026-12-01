@@ -2,6 +2,7 @@ import { auth, db } from "./firebase.js";
 
 import {
   collection,
+  collectionGroup,
   getDocs,
   getDoc,
   doc,
@@ -53,6 +54,9 @@ onAuthStateChanged(auth, async (user) => {
 
     // Load products only after admin verification
     await loadAdminProducts();
+
+    // Load customer orders after admin verification
+    await loadAdminOrders();
   } catch (error) {
     console.error("Admin verification failed:", error);
     dashboard.hidden = true;
@@ -76,6 +80,76 @@ async function loadAdminProducts() {
   const totalProducts = document.getElementById("total-products");
   const productsMessage = document.getElementById("products-message");
   const productsTable = document.getElementById("products-table");
+
+  // Product Inventory pagination
+  const productsPerPage = 5;
+  let currentProductPage = 1;
+
+  const paginationContainer = document.getElementById("inventory-pagination");
+  const pageInfo = document.getElementById("inventory-page-info");
+  const pageButtons = document.getElementById("inventory-page-buttons");
+
+  function displayProductPage() {
+    const rows = Array.from(productsList.children);
+    const totalPages = Math.ceil(rows.length / productsPerPage);
+
+    if (currentProductPage > totalPages) {
+      currentProductPage = Math.max(1, totalPages);
+    }
+
+    const startIndex = (currentProductPage - 1) * productsPerPage;
+    const endIndex = startIndex + productsPerPage;
+
+    rows.forEach((row, index) => {
+      row.hidden = index < startIndex || index >= endIndex;
+    });
+
+    pageInfo.textContent = rows.length
+      ? `Showing ${startIndex + 1}–${Math.min(endIndex, rows.length)} of ${rows.length} products`
+      : "No products found.";
+
+    pageButtons.replaceChildren();
+
+    if (totalPages <= 1) {
+      paginationContainer.hidden = true;
+      return;
+    }
+
+    paginationContainer.hidden = false;
+
+    function createPageButton(label, page, disabled = false) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.disabled = disabled;
+
+      button.style.background = page === currentProductPage ? "#222" : "#eee";
+      button.style.color = page === currentProductPage ? "#fff" : "#222";
+
+      button.addEventListener("click", () => {
+        currentProductPage = page;
+        displayProductPage();
+      });
+
+      pageButtons.appendChild(button);
+    }
+
+    createPageButton(
+      "Previous",
+      currentProductPage - 1,
+      currentProductPage === 1,
+    );
+
+    for (let page = 1; page <= totalPages; page++) {
+      createPageButton(String(page), page);
+    }
+
+    createPageButton(
+      "Next",
+      currentProductPage + 1,
+      currentProductPage === totalPages,
+    );
+  }
 
   try {
     const snapshot = await getDocs(collection(db, "products"));
@@ -239,6 +313,9 @@ async function loadAdminProducts() {
 
     productsTable.hidden = snapshot.empty;
     productsMessage.textContent = snapshot.empty ? "No products found." : "";
+
+    // Activate Product Inventory pagination
+    displayProductPage();
   } catch (error) {
     console.error("Error loading products:", error);
     productsMessage.textContent = "Unable to load products.";
@@ -1433,3 +1510,246 @@ async function deleteUnusedProductImage(imageUrl) {
 
   console.log("Unused product image deleted from Storage:", imageUrl);
 }
+
+// Load customer orders for the Admin Dashboard
+async function loadAdminOrders() {
+  const ordersMessage = document.getElementById("admin-orders-message");
+  const ordersTable = document.getElementById("admin-orders-table");
+  const ordersList = document.getElementById("admin-orders-list");
+
+  ordersMessage.textContent = "Loading customer orders...";
+  ordersTable.hidden = true;
+  ordersList.replaceChildren();
+
+  try {
+    const ordersSnapshot = await getDocs(collectionGroup(db, "orders"));
+
+    console.log("Customer orders found:", ordersSnapshot.size);
+
+    // Display customer orders in the table
+    ordersSnapshot.forEach((orderDoc) => {
+      const order = orderDoc.data();
+
+      const row = document.createElement("tr");
+
+      const values = [
+        order.orderId ?? orderDoc.id,
+        order.customer?.name ?? "N/A",
+        order.date ?? "N/A",
+        `$${Number(order.total ?? 0).toFixed(2)}`,
+        order.status ?? "Processing",
+      ];
+
+      values.forEach((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = String(value);
+        row.appendChild(cell);
+      });
+
+      // Order status dropdown
+      const actionsCell = document.createElement("td");
+
+      const statusSelect = document.createElement("select");
+
+      const statuses = ["Processing", "Shipped", "Delivered", "Cancelled"];
+
+      statuses.forEach((status) => {
+        const option = document.createElement("option");
+        option.value = status;
+        option.textContent = status;
+        statusSelect.appendChild(option);
+      });
+
+      // Display the current order status
+      statusSelect.value = order.status ?? "Processing";
+
+      statusSelect.style.padding = "8px";
+      statusSelect.style.borderRadius = "6px";
+      statusSelect.style.border = "1px solid #ddd";
+
+      // Save the selected order status to Firestore
+      statusSelect.addEventListener("change", async () => {
+        const previousStatus = order.status ?? "Processing";
+        const newStatus = statusSelect.value;
+
+        if (newStatus === previousStatus) return;
+
+        statusSelect.disabled = true;
+
+        try {
+          // Use the actual Firestore document reference
+          await updateDoc(orderDoc.ref, {
+            status: newStatus,
+          });
+
+          // Update the local order data
+          order.status = newStatus;
+
+          // Update the Status column
+          row.children[4].textContent = newStatus;
+
+          console.log("Order status updated:", order.orderId, newStatus);
+        } catch (error) {
+          console.error("Unable to update order status:", error);
+
+          // Restore the previous status if saving fails
+          statusSelect.value = previousStatus;
+
+          alert("Unable to update order status. Please try again.");
+        } finally {
+          statusSelect.disabled = false;
+        }
+      });
+
+      actionsCell.appendChild(statusSelect);
+
+      // View Details button
+      const viewDetailsButton = document.createElement("button");
+
+      viewDetailsButton.type = "button";
+      viewDetailsButton.textContent = "View Details";
+
+      viewDetailsButton.style.background = "#222";
+      viewDetailsButton.style.color = "white";
+      viewDetailsButton.style.marginLeft = "10px";
+      viewDetailsButton.style.padding = "8px 12px";
+
+      viewDetailsButton.addEventListener("click", () => {
+        const detailsPanel = document.getElementById("admin-order-details");
+        const detailsContent = document.getElementById(
+          "admin-order-details-content",
+        );
+
+        // Clear previously displayed order details
+        detailsContent.replaceChildren();
+
+        // Create order information
+        const orderInfo = document.createElement("div");
+
+        const details = [
+          ["Order ID", order.orderId ?? orderDoc.id],
+          ["Customer", order.customer?.name ?? "N/A"],
+          ["Email", order.customer?.email ?? "N/A"],
+          ["Phone", order.customer?.phone ?? "N/A"],
+          [
+            "Address",
+            [
+              order.customer?.address,
+              order.customer?.city,
+              order.customer?.state,
+              order.customer?.zip,
+            ]
+              .filter(Boolean)
+              .join(", "),
+          ],
+          ["Date", order.date ?? "N/A"],
+          ["Status", order.status ?? "Processing"],
+          ["Subtotal", `$${Number(order.subtotal ?? 0).toFixed(2)}`],
+          ["Delivery", `$${Number(order.delivery ?? 0).toFixed(2)}`],
+          ["Total", `$${Number(order.total ?? 0).toFixed(2)}`],
+        ];
+
+        details.forEach(([label, value]) => {
+          const paragraph = document.createElement("p");
+
+          const strong = document.createElement("strong");
+          strong.textContent = `${label}: `;
+
+          paragraph.appendChild(strong);
+          paragraph.appendChild(document.createTextNode(value || "N/A"));
+
+          orderInfo.appendChild(paragraph);
+        });
+
+        detailsContent.appendChild(orderInfo);
+
+        // Display purchased products
+        const productsHeading = document.createElement("h4");
+        productsHeading.textContent = "Purchased Products";
+        detailsContent.appendChild(productsHeading);
+
+        (Array.isArray(order.items) ? order.items : []).forEach((item) => {
+          const product = document.createElement("p");
+
+          product.textContent = `${item.name ?? "Product"} — $${Number(item.price ?? 0).toFixed(2)} × ${item.quantity ?? 1}`;
+
+          detailsContent.appendChild(product);
+        });
+
+        detailsPanel.hidden = false;
+        detailsPanel.scrollIntoView({ behavior: "smooth" });
+      });
+
+      actionsCell.appendChild(viewDetailsButton);
+      row.appendChild(actionsCell);
+
+      ordersList.appendChild(row);
+    });
+
+    // Show the table when orders exist
+    ordersTable.hidden = ordersSnapshot.empty;
+
+    ordersMessage.textContent = ordersSnapshot.empty
+      ? "No customer orders found."
+      : `Found ${ordersSnapshot.size} customer order(s).`;
+  } catch (error) {
+    console.error("Error loading customer orders:", error);
+    ordersMessage.textContent = "Unable to load customer orders.";
+  }
+}
+
+// Close the Customer Order Details panel
+const closeOrderDetailsButton = document.getElementById("close-order-details");
+
+closeOrderDetailsButton.addEventListener("click", () => {
+  const detailsPanel = document.getElementById("admin-order-details");
+
+  detailsPanel.hidden = true;
+});
+
+// Admin Dashboard navigation
+const inventorySection = document
+  .querySelector("#products-table")
+  .closest("section");
+const addProductSection = document.getElementById("add-product-section");
+const ordersSection = document.getElementById("admin-orders-section");
+
+const inventoryNav = document.getElementById("nav-inventory");
+const addProductNav = document.getElementById("nav-add-product");
+const ordersNav = document.getElementById("nav-orders");
+
+function showAdminSection(sectionName) {
+  // Hide all main sections
+  inventorySection.hidden = true;
+  addProductSection.hidden = true;
+  ordersSection.hidden = true;
+
+  // Hide edit form and order details
+  editSection.hidden = true;
+  document.getElementById("admin-order-details").hidden = true;
+
+  // Show the selected section
+  if (sectionName === "inventory") {
+    inventorySection.hidden = false;
+  } else if (sectionName === "add-product") {
+    addProductSection.hidden = false;
+  } else if (sectionName === "orders") {
+    ordersSection.hidden = false;
+  }
+}
+
+// Navigation button events
+inventoryNav.addEventListener("click", () => {
+  showAdminSection("inventory");
+});
+
+addProductNav.addEventListener("click", () => {
+  showAdminSection("add-product");
+});
+
+ordersNav.addEventListener("click", () => {
+  showAdminSection("orders");
+});
+
+// Default view
+showAdminSection("inventory");

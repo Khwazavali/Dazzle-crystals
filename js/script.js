@@ -95,23 +95,30 @@ document.addEventListener("DOMContentLoaded", function () {
     }
   }
 
+  // Load public products independently of customer data
   if (currentUser?.uid) {
-    loadCart(currentUser.uid).then((cartItems) => {
-      cart = cartItems;
+    Promise.allSettled([
+      loadCart(currentUser.uid),
+      loadWishlist(currentUser.uid),
+    ]).then(([cartResult, wishlistResult]) => {
+      if (cartResult.status === "fulfilled") {
+        cart = cartResult.value;
+      } else {
+        console.error("Unable to load cart:", cartResult.reason);
+      }
 
-      loadWishlist(currentUser.uid).then((wishlistItems) => {
-        wishlist = wishlistItems;
+      if (wishlistResult.status === "fulfilled") {
+        wishlist = wishlistResult.value;
+      } else {
+        console.error("Unable to load wishlist:", wishlistResult.reason);
+      }
 
-        updateCartCount();
-
-        startProducts();
-      });
+      updateCartCount();
+      startProducts();
     });
   } else {
     cart = JSON.parse(localStorage.getItem(cartKey)) || [];
-
     updateCartCount();
-
     startProducts();
   }
 
