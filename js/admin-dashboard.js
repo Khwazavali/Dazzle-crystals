@@ -25,6 +25,361 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-storage.js";
 
 const storage = getStorage(auth.app);
+// PRODUCT COVER PREVIEWS — ADD PRODUCT
+function updateAddProductCoverPreviews(imageUrl) {
+  const featuredPreview = document.getElementById("add-featured-cover-preview");
+
+  const shopPreview = document.getElementById("add-shop-cover-preview");
+
+  if (!featuredPreview || !shopPreview) return;
+
+  const previews = [
+    [featuredPreview, "Featured Cover Preview"],
+    [shopPreview, "Shop Cover Preview"],
+  ];
+
+  previews.forEach(([container, placeholder]) => {
+    container.replaceChildren();
+
+    if (!imageUrl) {
+      container.textContent = placeholder;
+      return;
+    }
+
+    const image = document.createElement("img");
+
+    image.src = imageUrl;
+    image.alt = placeholder;
+
+    image.style.width = "100%";
+    image.style.height = "100%";
+    image.style.objectFit = "contain";
+    image.style.objectPosition = "center";
+
+    container.appendChild(image);
+  });
+}
+
+// OPEN FEATURED CRYSTALS COVER EDITOR
+const featuredCoverButton = document.getElementById("add-edit-featured-cover");
+
+const coverModal = document.getElementById("product-cover-modal");
+
+const coverModalTitle = document.getElementById("cover-modal-title");
+
+const coverCancelButton = document.getElementById("cover-cancel-button");
+
+// OPEN PRODUCT LISTINGS COVER EDITOR
+const shopCoverButton = document.getElementById("add-edit-shop-cover");
+
+shopCoverButton.addEventListener("click", () => {
+  const shopPreview = document.getElementById("add-shop-cover-preview");
+
+  const previewImage = shopPreview.querySelector("img");
+
+  if (!previewImage) {
+    alert("Please upload a product image first.");
+    return;
+  }
+
+  const editorViewport = document.getElementById("cover-editor-viewport");
+
+  editorViewport.replaceChildren();
+
+  const editorImage = document.createElement("img");
+
+  // Always edit the original Main Image, not the previously cropped cover
+  editorImage.src = previewUrls[0];
+  editorImage.alt = "Product Listings Cover";
+
+  editorImage.style.width = "100%";
+  editorImage.style.height = "100%";
+  editorImage.style.objectFit = "contain";
+  editorImage.style.objectPosition = "center";
+  editorImage.style.display = "block";
+  editorImage.style.userSelect = "none";
+  editorImage.draggable = false;
+
+  editorViewport.appendChild(editorImage);
+
+  // Restore previously saved Product Listings cover adjustments
+  coverOffsetX = shopCoverSettings.offsetX;
+  coverOffsetY = shopCoverSettings.offsetY;
+  coverZoomSlider.value = String(shopCoverSettings.zoom);
+
+  updateCoverEditorTransform();
+
+  activeCoverType = "shop";
+
+  coverModalTitle.textContent = "Edit Cover — Product Listings";
+  coverModal.hidden = false;
+});
+
+featuredCoverButton.addEventListener("click", () => {
+  const featuredPreview = document.getElementById("add-featured-cover-preview");
+
+  const previewImage = featuredPreview.querySelector("img");
+
+  if (!previewImage) {
+    alert("Please upload a product image first.");
+    return;
+  }
+
+  const editorViewport = document.getElementById("cover-editor-viewport");
+
+  editorViewport.replaceChildren();
+
+  const editorImage = document.createElement("img");
+
+  // Always edit the original Main Image, not the previously cropped cover
+  editorImage.src = previewUrls[0];
+  editorImage.alt = "Product cover editing preview";
+
+  editorImage.style.width = "100%";
+  editorImage.style.height = "100%";
+  editorImage.style.objectFit = "contain";
+  editorImage.style.objectPosition = "center";
+  editorImage.style.display = "block";
+  editorImage.style.userSelect = "none";
+  editorImage.draggable = false;
+
+  editorViewport.appendChild(editorImage);
+
+  // Restore previously saved Featured Crystals adjustments
+  coverOffsetX = featuredCoverSettings.offsetX;
+  coverOffsetY = featuredCoverSettings.offsetY;
+  coverZoomSlider.value = String(featuredCoverSettings.zoom);
+
+  updateCoverEditorTransform();
+
+  activeCoverType = "featured";
+
+  coverModalTitle.textContent = "Edit Cover — Featured Crystals";
+  coverModal.hidden = false;
+});
+
+// PRODUCT COVER EDITOR — ZOOM FUNCTIONALITY
+const coverZoomSlider = document.getElementById("cover-zoom-slider");
+
+// PRODUCT COVER EDITOR — ZOOM AND DRAG
+const coverEditorViewport = document.getElementById("cover-editor-viewport");
+
+// Remember the Featured Crystals cover adjustments
+let featuredCoverSettings = {
+  offsetX: 0,
+  offsetY: 0,
+  zoom: 1,
+};
+
+// Remember Product Listings cover adjustments separately
+let shopCoverSettings = {
+  offsetX: 0,
+  offsetY: 0,
+  zoom: 1,
+};
+
+let activeCoverType = "featured";
+
+let coverOffsetX = 0;
+let coverOffsetY = 0;
+let coverDragging = false;
+let coverLastX = 0;
+let coverLastY = 0;
+
+function updateCoverEditorTransform() {
+  const editorImage = coverEditorViewport.querySelector("img");
+
+  if (!editorImage) return;
+
+  const zoomLevel = Number(coverZoomSlider.value);
+
+  editorImage.style.transform = `translate(${coverOffsetX}px, ${coverOffsetY}px) scale(${zoomLevel})`;
+
+  editorImage.style.transformOrigin = "center center";
+}
+
+coverZoomSlider.addEventListener("input", updateCoverEditorTransform);
+
+coverEditorViewport.addEventListener("pointerdown", (event) => {
+  if (!coverEditorViewport.querySelector("img")) return;
+
+  coverDragging = true;
+  coverLastX = event.clientX;
+  coverLastY = event.clientY;
+
+  coverEditorViewport.setPointerCapture(event.pointerId);
+  coverEditorViewport.style.cursor = "grabbing";
+});
+
+coverEditorViewport.addEventListener("pointermove", (event) => {
+  if (!coverDragging) return;
+
+  coverOffsetX += event.clientX - coverLastX;
+  coverOffsetY += event.clientY - coverLastY;
+
+  coverLastX = event.clientX;
+  coverLastY = event.clientY;
+
+  updateCoverEditorTransform();
+});
+
+function stopCoverDragging() {
+  coverDragging = false;
+  coverEditorViewport.style.cursor = "grab";
+}
+
+coverEditorViewport.addEventListener("pointerup", stopCoverDragging);
+coverEditorViewport.addEventListener("pointercancel", stopCoverDragging);
+// CLOSE PRODUCT COVER EDITOR
+coverCancelButton.addEventListener("click", () => {
+  coverDragging = false;
+  coverModal.hidden = true;
+});
+// PRODUCT COVER EDITOR — RESET IMAGE POSITION AND ZOOM
+const coverResetButton = document.getElementById("cover-reset-button");
+
+coverResetButton.addEventListener("click", () => {
+  // Restore original image position
+  coverOffsetX = 0;
+  coverOffsetY = 0;
+
+  // Restore original zoom
+  coverZoomSlider.value = "1";
+
+  // Apply the reset
+  updateCoverEditorTransform();
+});
+
+// SAVE FEATURED COVER — TEMPORARY PREVIEW
+const coverSaveButton = document.getElementById("cover-save-button");
+
+// PRODUCT COVER EDITOR — CAPTURE CROPPED IMAGE
+function createCoverCanvas() {
+  const editorImage = coverEditorViewport.querySelector("img");
+
+  if (!editorImage || !editorImage.complete || !editorImage.naturalWidth) {
+    return null;
+  }
+
+  const viewportWidth = coverEditorViewport.clientWidth;
+  const viewportHeight = coverEditorViewport.clientHeight;
+
+  if (!viewportWidth || !viewportHeight) return null;
+
+  const canvas = document.createElement("canvas");
+
+  // Match the editor's aspect ratio
+  canvas.width = 800;
+  canvas.height = Math.round((800 * viewportHeight) / viewportWidth);
+
+  const ctx = canvas.getContext("2d");
+
+  if (!ctx) return null;
+
+  const zoom = Number(coverZoomSlider.value);
+
+  // Calculate how object-fit: contain displays the original image
+  const fitScale = Math.min(
+    viewportWidth / editorImage.naturalWidth,
+    viewportHeight / editorImage.naturalHeight,
+  );
+
+  const imageWidth = editorImage.naturalWidth * fitScale;
+  const imageHeight = editorImage.naturalHeight * fitScale;
+
+  const outputScale = canvas.width / viewportWidth;
+
+  // Match the editor's background
+  ctx.fillStyle = "#333";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Apply the same zoom and drag adjustments
+  ctx.translate(
+    (viewportWidth / 2 + coverOffsetX) * outputScale,
+    (viewportHeight / 2 + coverOffsetY) * outputScale,
+  );
+
+  ctx.scale(zoom * outputScale, zoom * outputScale);
+
+  // Draw the original photograph at its adjusted position
+  ctx.drawImage(
+    editorImage,
+    -imageWidth / 2,
+    -imageHeight / 2,
+    imageWidth,
+    imageHeight,
+  );
+
+  return canvas;
+}
+
+// SAVE COVER — FEATURED OR PRODUCT LISTINGS
+coverSaveButton.addEventListener("click", () => {
+  const editorImage = coverEditorViewport.querySelector("img");
+
+  if (!editorImage) return;
+
+  // Generate the actual cropped cover image
+  const coverCanvas = createCoverCanvas();
+
+  if (!coverCanvas) {
+    alert("Unable to capture the cover image. Please try again.");
+    return;
+  }
+
+  // Convert the cropped image into a temporary image URL
+  const croppedCoverUrl = coverCanvas.toDataURL("image/png");
+
+  const isFeatured = activeCoverType === "featured";
+
+  const preview = document.getElementById(
+    isFeatured ? "add-featured-cover-preview" : "add-shop-cover-preview",
+  );
+
+  const savedImage = document.createElement("img");
+
+  savedImage.src = croppedCoverUrl;
+  savedImage.alt = isFeatured
+    ? "Featured Crystals Cover"
+    : "Product Listings Cover";
+
+  savedImage.style.width = "100%";
+  savedImage.style.height = "100%";
+  savedImage.style.objectFit = "contain";
+  savedImage.style.objectPosition = "center";
+  savedImage.style.display = "block";
+
+  const scaleX = coverEditorViewport.clientWidth
+    ? preview.clientWidth / coverEditorViewport.clientWidth
+    : 1;
+
+  const scaleY = coverEditorViewport.clientHeight
+    ? preview.clientHeight / coverEditorViewport.clientHeight
+    : 1;
+
+  // The image is already cropped, so don't apply zoom twice
+  savedImage.style.transform = "none";
+
+  savedImage.style.transformOrigin = "center center";
+
+  preview.replaceChildren(savedImage);
+
+  const settings = {
+    offsetX: coverOffsetX,
+    offsetY: coverOffsetY,
+    zoom: Number(coverZoomSlider.value),
+  };
+
+  if (isFeatured) {
+    featuredCoverSettings = settings;
+  } else {
+    shopCoverSettings = settings;
+  }
+
+  coverDragging = false;
+  coverModal.hidden = true;
+});
+
 const dashboard = document.getElementById("dashboard");
 console.log("Dashboard JS loaded successfully!");
 const logoutButton = document.getElementById("admin-logout");
@@ -1249,6 +1604,11 @@ function renderSelectedImages() {
 
     imagesPreview.appendChild(wrapper);
   });
+
+  // Show the selected Main Image in both cover previews
+  const mainImageUrl = selectedImages.length > 0 ? previewUrls[0] : null;
+
+  updateAddProductCoverPreviews(mainImageUrl);
 }
 
 // Handle new files selected by the admin
