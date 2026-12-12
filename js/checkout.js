@@ -1,5 +1,54 @@
-import { addOrder } from "./orders-firestore.js";
-import { loadCart, clearCart } from "./cart-firestore.js";
+import { loadCart } from "./cart-firestore.js";
+import { auth, db } from "./firebase.js";
+
+import {
+  doc,
+  getDoc,
+  collection,
+  query,
+  where,
+  getDocs,
+} from "https://www.gstatic.com/firebasejs/11.9.1/firebase-firestore.js";
+
+// Retrieve a verified paid order from Firestore
+async function getVerifiedPaidOrder(userId, stripeSessionId) {
+  if (
+    !userId ||
+    !/^cs_(test_|live_)[A-Za-z0-9]+$/.test(stripeSessionId || "")
+  ) {
+    return null;
+  }
+
+  const ordersRef = collection(db, "users", userId, "orders");
+
+  const ordersQuery = query(
+    ordersRef,
+    where("stripeSessionId", "==", stripeSessionId),
+  );
+
+  const ordersSnapshot = await getDocs(ordersQuery);
+
+  if (ordersSnapshot.empty) {
+    return null;
+  }
+
+  const orderDoc = ordersSnapshot.docs[0];
+  const order = orderDoc.data();
+
+  // Only the backend webhook can confirm payment
+  if (
+    order.paymentStatus !== "paid" ||
+    order.userId !== userId ||
+    order.stripeSessionId !== stripeSessionId
+  ) {
+    return null;
+  }
+
+  return {
+    ...order,
+    orderId: orderDoc.id,
+  };
+}
 
 document.addEventListener("DOMContentLoaded", async function () {
   const name = document.getElementById("name");
@@ -30,25 +79,26 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   const nextBtn = document.getElementById("next-btn");
 
-  // LOAD CART SUMMARY
+  // Wait until Firebase Authentication finishes initializing
+  await auth.authStateReady();
 
-  const currentUser = JSON.parse(localStorage.getItem("currentUser"));
+  const authenticatedUser = auth.currentUser;
 
-  const cartKey = currentUser ? `cart_${currentUser.email}` : "cart_guest";
+  // Load the authenticated customer's Firestore cart
+  let cart = [];
 
-  let cart = currentUser?.uid
-    ? []
-    : JSON.parse(localStorage.getItem(cartKey)) || [];
-
-  if (currentUser?.uid) {
+  if (authenticatedUser) {
     try {
-      cart = await loadCart(currentUser.uid);
+      cart = await loadCart(authenticatedUser.uid);
     } catch (error) {
       console.error("Failed to load checkout cart:", error);
       alert("Unable to load your cart. Please try again.");
       window.location.href = "cart.html";
       return;
     }
+  } else {
+    // Guest cart is for display only; payment requires authentication
+    cart = JSON.parse(localStorage.getItem("cart_guest") || "[]");
   }
 
   const cartCount = document.getElementById("cart-count");
@@ -70,16 +120,21 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   cart.forEach((item) => {
     const itemDiv = document.createElement("div");
-
     itemDiv.classList.add("checkout-item");
 
-    itemDiv.innerHTML = `
-    <div class="checkout-product-row">
-        <p>${item.name} × 1</p>
-        <span>$${item.price}</span>
-    </div>
-`;
+    const productRow = document.createElement("div");
+    productRow.classList.add("checkout-product-row");
 
+    const productName = document.createElement("p");
+    productName.textContent = `${item.name} × 1`;
+
+    const productPrice = document.createElement("span");
+    productPrice.textContent = `$${Number(item.price).toFixed(2)}`;
+
+    productRow.appendChild(productName);
+    productRow.appendChild(productPrice);
+
+    itemDiv.appendChild(productRow);
     checkoutItems.appendChild(itemDiv);
   });
 
@@ -149,167 +204,192 @@ document.addEventListener("DOMContentLoaded", async function () {
     stepIndicator1.classList.add("active");
   });
 
-  // PAYMENT FIELDS
-  const cardNumber = document.getElementById("card-number");
-  const expiry = document.getElementById("expiry");
-  const cvv = document.getElementById("cvv");
-  const cardName = document.getElementById("card-name");
+  // Stripe payment button
   const payBtn = document.getElementById("pay-btn");
 
-  function validatePayment() {
-    const cleanCard = cardNumber.value.replace(/\s/g, "");
-
-    const isCardValid = /^\d{16}$/.test(cleanCard);
-    const isExpiryValid = /^(0[1-9]|1[0-2])\/\d{2}$/.test(expiry.value);
-    const isCvvValid = /^\d{3}$/.test(cvv.value);
-    const isNameValid = cardName.value.trim().length >= 2;
-
-    payBtn.disabled = !(
-      isCardValid &&
-      isExpiryValid &&
-      isCvvValid &&
-      isNameValid
-    );
-  }
-
-  // LISTENERS
-  cardNumber.addEventListener("input", validatePayment);
-  expiry.addEventListener("input", validatePayment);
-  cvv.addEventListener("input", validatePayment);
-  cardName.addEventListener("input", validatePayment);
-
-  // FORMAT CARD NUMBER (adds spaces)
-  cardNumber.addEventListener("input", function () {
-    let value = this.value.replace(/\D/g, "").substring(0, 16);
-    this.value = value.replace(/(.{4})/g, "$1 ").trim();
-  });
-
-  // FORMAT EXPIRY (MM/YY)
-  expiry.addEventListener("input", function () {
-    let value = this.value.replace(/\D/g, "").substring(0, 4);
-
-    if (value.length >= 3) {
-      this.value = value.substring(0, 2) + "/" + value.substring(2);
-    } else {
-      this.value = value;
-    }
-  });
-
-  // CVV only digits
-  cvv.addEventListener("input", function () {
-    this.value = this.value.replace(/\D/g, "").substring(0, 3);
-  });
+  // Keep payment disabled until sandbox checkout is activated
+  payBtn.disabled = true;
 
   const step3 = document.getElementById("step-3");
   const stepIndicator3 = document.getElementById("step-indicator-3");
   const orderIdText = document.getElementById("order-id");
 
+  // Verify payment when customer returns from Stripe
+  const urlParams = new URLSearchParams(window.location.search);
+  const paymentResult = urlParams.get("payment");
+  const stripeSessionId = urlParams.get("session_id");
+
+  if (paymentResult === "success") {
+    const verifyReturnedPayment = async () => {
+      try {
+        // Wait for Firebase Authentication to initialize
+        await auth.authStateReady();
+
+        const user = auth.currentUser;
+
+        if (!user) {
+          alert("Please sign in to verify your payment.");
+          return;
+        }
+
+        // Allow time for Stripe's webhook to confirm the payment
+        let order = null;
+
+        for (let attempt = 0; attempt < 6; attempt++) {
+          order = await getVerifiedPaidOrder(user.uid, stripeSessionId);
+
+          if (order) {
+            break;
+          }
+
+          // Wait 2 seconds before checking again
+          if (attempt < 5) {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+          }
+        }
+
+        if (!order) {
+          alert(
+            "Your payment confirmation is still pending. Please check your order history shortly.",
+          );
+          return;
+        }
+
+        // Display confirmation only for verified paid orders
+        step1.style.display = "none";
+        step2.style.display = "none";
+
+        if (step3) {
+          step3.hidden = false;
+          step3.style.display = "block";
+        }
+
+        if (stepIndicator3) {
+          stepIndicator3.classList.add("active");
+        }
+
+        if (orderIdText) {
+          orderIdText.textContent = order.orderId;
+        }
+
+        // Store verified order data for receipt generation
+        verifiedReceiptOrder = order;
+
+        console.log("Verified paid order:", order.orderId);
+      } catch (error) {
+        console.error("Payment verification failed:", error);
+        alert(
+          "Unable to verify your payment right now. Please try again later.",
+        );
+      }
+    };
+
+    verifyReturnedPayment();
+  }
+
+  // Checkout remains disabled until sandbox testing is authorized
+  const checkoutEnabled = false;
+
+  // Control the payment button using the checkout safety switch
+  payBtn.disabled = !checkoutEnabled;
+
   let isPlacingOrder = false;
+  // Only a Firestore-verified paid order can generate a receipt
+  let verifiedReceiptOrder = null;
 
   payBtn.addEventListener("click", async function () {
-    if (isPlacingOrder) return;
-
-    // Orders require a signed-in customer
-    if (!currentUser?.uid) {
-      alert("Please sign in before placing your order.");
-      return;
-    }
+    if (!checkoutEnabled || isPlacingOrder) return;
 
     isPlacingOrder = true;
     payBtn.disabled = true;
-    // generate random order id
-    const orderId = "ORD" + Math.floor(Math.random() * 1000000);
-    orderIdText.textContent = orderId;
 
-    // =========================
-    // CREATE ORDER OBJECT
-    // =========================
+    const user = auth.currentUser;
 
-    const orderData = {
-      items: cart,
-
-      subtotal: total,
-
-      delivery: /^\d{5}$/.test(zip.value.trim()) ? 12 : 0,
-
-      total: total + (/^\d{5}$/.test(zip.value.trim()) ? 12 : 0),
-
-      orderId: orderId,
-
-      status: "Processing",
-
-      date: new Date().toLocaleDateString(),
-
-      customer: {
-        name: name.value,
-        email: email.value,
-        phone: phone.value,
-        address: street.value,
-        city: city.value,
-        state: state.value,
-        zip: zip.value,
-      },
-    };
-
-    localStorage.setItem("lastOrder", JSON.stringify(orderData));
-
-    // =========================
-    // SAVE ORDER HISTORY
-    // =========================
-
-    const ordersKey = currentUser
-      ? `orders_${currentUser.email}`
-      : "orders_guest";
-
-    if (currentUser?.uid) {
-      try {
-        await addOrder(currentUser.uid, orderData);
-      } catch (error) {
-        console.error("Failed to save order:", error);
-        alert("Unable to place your order. Please try again.");
-
-        isPlacingOrder = false;
-        payBtn.disabled = false;
-        return;
-      }
+    if (!user) {
+      isPlacingOrder = false;
+      payBtn.disabled = !checkoutEnabled;
+      alert("Please sign in before proceeding to payment.");
+      return;
     }
-
-    // Clear cart only after the order has been saved
-    let cartCleared = false;
 
     try {
-      await clearCart(currentUser.uid);
+      const idToken = await user.getIdToken();
 
-      localStorage.setItem(cartKey, JSON.stringify([]));
-      cartCleared = true;
+      const shippingDetails = {
+        name: name.value.trim(),
+        email: email.value.trim(),
+        phone: phone.value.trim(),
+        street: street.value.trim(),
+        city: city.value.trim(),
+        state: state.value,
+        zip: zip.value.trim(),
+      };
+
+      const checkoutRequest = {
+        shipping: shippingDetails,
+      };
+
+      // Firebase Checkout endpoint
+      // Keep the Pay button disabled until backend deployment and testing
+      const checkoutFunctionUrl =
+        "https://us-central1-dazzle-crystals.cloudfunctions.net/createCheckoutSession";
+
+      // Send the checkout request securely to Firebase
+      const sendCheckoutRequest = async () => {
+        if (!checkoutFunctionUrl) {
+          throw new Error("Stripe checkout endpoint is not configured yet.");
+        }
+
+        const response = await fetch(checkoutFunctionUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(checkoutRequest),
+        });
+
+        if (!response.ok) {
+          throw new Error("Unable to start secure checkout.");
+        }
+
+        return await response.json();
+      };
+
+      // Redirect customer to Stripe's hosted payment page
+      const redirectToStripe = (checkoutSession) => {
+        if (!checkoutSession?.url) {
+          throw new Error("Stripe payment URL is missing.");
+        }
+
+        const paymentUrl = new URL(checkoutSession.url);
+
+        if (
+          paymentUrl.protocol !== "https:" ||
+          paymentUrl.hostname !== "checkout.stripe.com"
+        ) {
+          throw new Error("Invalid Stripe payment URL.");
+        }
+
+        window.location.assign(paymentUrl.href);
+      };
+
+      console.log("Firebase authentication successful.");
+
+      // Start Stripe Checkout when the Pay button is enabled
+      const startStripeCheckout = async () => {
+        const checkoutSession = await sendCheckoutRequest();
+        redirectToStripe(checkoutSession);
+      };
+
+      await startStripeCheckout();
     } catch (error) {
-      console.error("Order saved, but cart cleanup failed:", error);
-      alert(
-        "Your order was placed successfully, but your cart could not be cleared.",
-      );
+      console.error("Stripe checkout error:", error);
+      alert("Unable to start secure checkout. Please try again.");
+    } finally {
+      isPlacingOrder = false;
+      payBtn.disabled = !checkoutEnabled;
     }
-
-    const cartCount = document.getElementById("cart-count");
-
-    if (cartCleared && cartCount) {
-      cartCount.textContent = "0";
-    }
-
-    const mobileCartCount = document.getElementById("mobile-cart-count");
-
-    if (cartCleared && mobileCartCount) {
-      mobileCartCount.textContent = "0";
-    }
-
-    // Show order confirmation after saving and clearing the cart
-    step1.style.display = "none";
-    step2.style.display = "none";
-    step3.style.display = "block";
-
-    document.querySelector(".checkout-summary").style.display = "none";
-
-    stepIndicator2.classList.remove("active");
-    stepIndicator3.classList.add("active");
   });
 
   // =========================
@@ -319,11 +399,12 @@ document.addEventListener("DOMContentLoaded", async function () {
   const receiptBtn = document.getElementById("download-receipt");
 
   receiptBtn.addEventListener("click", function () {
-    const order = JSON.parse(localStorage.getItem("lastOrder"));
+    if (!verifiedReceiptOrder) {
+      alert("A verified payment is required to download a receipt.");
+      return;
+    }
 
-    if (!order) return;
-
-    generateReceipt(order);
+    generateReceipt(verifiedReceiptOrder);
   });
 
   function generateReceipt(order) {
@@ -392,7 +473,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
       doc.text(today, 14, 71);
 
-      doc.text("Card •••• 1234", 70, 71);
+      doc.text("Paid via Stripe", 70, 71);
 
       doc.text(`${order.items.length} pieces`, 125, 71);
 
@@ -407,16 +488,19 @@ document.addEventListener("DOMContentLoaded", async function () {
       doc.setFontSize(13);
       doc.setTextColor(0);
 
-      doc.text(order.customer.name, 20, 94);
+      // Customer details from the verified Firestore order
+      const customer = order.shipping;
+
+      doc.text(customer.name, 20, 94);
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(11);
       doc.setTextColor(60);
 
-      doc.text(`${order.customer.email} · ${order.customer.phone}`, 20, 103);
+      doc.text(`${customer.email} · ${customer.phone}`, 20, 103);
 
       doc.text(
-        `${order.customer.address}, ${order.customer.city}, ${order.customer.state} ${order.customer.zip}`,
+        `${customer.street}, ${customer.city}, ${customer.state} ${customer.zip}`,
         20,
         112,
       );
@@ -480,6 +564,13 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
 
       y += 10;
+
+      // Reserve enough space for totals, delivery note, and footer
+
+      if (y > 175) {
+        doc.addPage();
+        y = 30;
+      }
 
       // =========================
       // WATERMARK

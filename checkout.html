@@ -147,32 +147,17 @@
         <!-- STEP 2 -->
         <div id="step-2" style="display: none">
           <div class="checkout-box">
-            <h2>Card Details</h2>
+            <h2>Secure Payment</h2>
 
-            <input
-              type="text"
-              id="card-number"
-              maxlength="19"
-              placeholder="1234 5678 9012 3456"
-            />
-
-            <div class="row">
-              <input
-                type="text"
-                id="expiry"
-                maxlength="5"
-                placeholder="MM/YY"
-              />
-
-              <input type="text" id="cvv" maxlength="3" placeholder="CVV" />
-            </div>
-
-            <input type="text" id="card-name" placeholder="Name on Card" />
+            <p id="stripe-payment-message">
+              Your payment will be processed securely through Stripe. You will
+              be redirected to Stripe to complete your purchase.
+            </p>
 
             <div class="payment-actions">
               <button id="back-btn" class="secondary-btn">← Previous</button>
 
-              <button id="pay-btn" class="primary-btn" disabled>Pay Now</button>
+              <button id="pay-btn" class="primary-btn" disabled>Proceed to Secure Payment</button>
             </div>
           </div>
         </div>
@@ -299,8 +284,6 @@
     </footer>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-
-    <script src="js/checkout.js"></script>
 
     <!-- =========================
      AUTH MODAL
