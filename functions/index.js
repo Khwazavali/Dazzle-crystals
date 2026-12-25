@@ -1155,6 +1155,114 @@ exports.createCheckoutSession = onRequest(
           });
         }
 
+        // Recover a stale active checkout after a successful payment.
+        if (previousAttempt.status === "completed") {
+          const completedSessionId = previousAttempt.stripeSessionId;
+
+          if (
+            previousOrder.paymentStatus !== "paid" ||
+            previousOrder.inventoryStatus !== "sold" ||
+            previousAttempt.inventoryStatus !== "sold" ||
+            typeof completedSessionId !== "string" ||
+            !completedSessionId.startsWith("cs_") ||
+            previousOrder.stripeSessionId !== completedSessionId
+          ) {
+            return res.status(409).json({
+              code: "CHECKOUT_RECONCILIATION_REQUIRED",
+              error: "Your previous completed checkout could not be verified.",
+            });
+          }
+
+          try {
+            const completedSession = await retrieveRecoveryCheckoutSession(
+              completedSessionId,
+              userId,
+              attemptClaim.previousOrderId,
+            );
+
+            if (
+              completedSession.status !== "complete" ||
+              completedSession.payment_status !== "paid"
+            ) {
+              return res.status(409).json({
+                code: "CHECKOUT_RECONCILIATION_REQUIRED",
+                error: "Your previous payment could not be verified.",
+              });
+            }
+
+            const cleared = await db.runTransaction(async (transaction) => {
+              const activeSnap = await transaction.get(activeCheckoutRef);
+              const attemptSnap = await transaction.get(previousAttemptRef);
+              const orderSnap = await transaction.get(previousOrderRef);
+
+              if (!attemptSnap.exists || !orderSnap.exists) {
+                return false;
+              }
+
+              const attempt = attemptSnap.data();
+              const order = orderSnap.data();
+
+              if (
+                attempt.userId !== userId ||
+                attempt.orderId !== attemptClaim.previousOrderId ||
+                attempt.status !== "completed" ||
+                attempt.inventoryStatus !== "sold" ||
+                attempt.stripeSessionId !== completedSessionId ||
+                order.userId !== userId ||
+                order.orderId !== attemptClaim.previousOrderId ||
+                order.checkoutAttemptId !==
+                  attemptClaim.previousCheckoutAttemptId ||
+                order.paymentStatus !== "paid" ||
+                order.inventoryStatus !== "sold" ||
+                order.stripeSessionId !== completedSessionId
+              ) {
+                return false;
+              }
+
+              if (!activeSnap.exists) {
+                return true;
+              }
+
+              const active = activeSnap.data();
+
+              if (
+                active.userId !== userId ||
+                active.checkoutAttemptId !==
+                  attemptClaim.previousCheckoutAttemptId ||
+                active.orderId !== attemptClaim.previousOrderId ||
+                active.fingerprint !== attempt.fingerprint
+              ) {
+                return false;
+              }
+
+              transaction.delete(activeCheckoutRef);
+
+              return true;
+            });
+
+            if (!cleared) {
+              return res.status(409).json({
+                code: "CHECKOUT_RECONCILIATION_REQUIRED",
+                error: "Checkout state changed during cleanup. Please retry.",
+              });
+            }
+
+            return res.status(409).json({
+              code: "CHECKOUT_PREVIOUS_RELEASED",
+              error:
+                "Your previous completed checkout has been safely closed. Please click Pay Securely again.",
+            });
+          } catch (error) {
+            console.error("Completed checkout recovery failed:", error);
+
+            return res.status(503).json({
+              code: "CHECKOUT_RECONCILIATION_REQUIRED",
+              error:
+                "Unable to verify your previous completed checkout. Please try again later.",
+            });
+          }
+        }
+
         // Never interfere with an attempt whose Stripe request may
         // still be processing or whose outcome requires reconciliation.
         if (
@@ -1900,6 +2008,26 @@ exports.createCheckoutSession = onRequest(
             }
           }
 
+          // Capture the original cart entries before creating the order.
+          const purchasedCartEntries = [];
+
+          for (const item of validatedItems) {
+            const cartItemRef = db
+              .collection("users")
+              .doc(userId)
+              .collection("cart")
+              .doc(item.id);
+
+            const cartItemSnapshot = await transaction.get(cartItemRef);
+
+            if (cartItemSnapshot.exists && cartItemSnapshot.updateTime) {
+              purchasedCartEntries.push({
+                productId: item.id,
+                updateTime: cartItemSnapshot.updateTime,
+              });
+            }
+          }
+
           // Reserve all products in the same Firestore transaction.
           for (const { item } of inventorySnapshots) {
             transaction.update(item.productRef, {
@@ -1913,6 +2041,7 @@ exports.createCheckoutSession = onRequest(
           transaction.create(orderRef, {
             ...pendingOrder,
             inventoryStatus: "reserved",
+            purchasedCartEntries,
           });
 
           transaction.update(checkoutAttemptRef, {
@@ -2580,6 +2709,29 @@ exports.stripeWebhook = onRequest(
 
             const attempt = attemptSnapshot.data();
 
+            // Read the active checkout before making transaction writes.
+            const activeCheckoutRef = admin
+              .firestore()
+              .collection("users")
+              .doc(userId)
+              .collection("checkoutState")
+              .doc("active");
+
+            const activeCheckoutSnapshot =
+              await transaction.get(activeCheckoutRef);
+
+            const activeCheckout = activeCheckoutSnapshot.exists
+              ? activeCheckoutSnapshot.data()
+              : null;
+
+            // Only clear the coordinator belonging to this exact checkout.
+            const ownsActiveCheckout =
+              activeCheckout !== null &&
+              activeCheckout.userId === userId &&
+              activeCheckout.orderId === orderId &&
+              activeCheckout.checkoutAttemptId === attemptRef.id &&
+              activeCheckout.fingerprint === attempt.fingerprint;
+
             // Validate the order's inventory records before finalizing payment.
             if (
               !Array.isArray(latestOrder.items) ||
@@ -2665,6 +2817,10 @@ exports.stripeWebhook = onRequest(
                 );
               }
 
+              if (ownsActiveCheckout) {
+                transaction.delete(activeCheckoutRef);
+              }
+
               return "already_paid";
             }
 
@@ -2710,6 +2866,47 @@ exports.stripeWebhook = onRequest(
               }
             }
 
+            // Identify purchased cart entries that have not changed.
+            const cartEntriesToDelete = [];
+
+            const purchasedCartEntries = Array.isArray(
+              latestOrder.purchasedCartEntries,
+            )
+              ? latestOrder.purchasedCartEntries
+              : [];
+
+            const purchasedProductIds = new Set(
+              paymentInventoryItems.map(({ item }) => item.id),
+            );
+
+            for (const entry of purchasedCartEntries) {
+              if (
+                !entry ||
+                typeof entry.productId !== "string" ||
+                !purchasedProductIds.has(entry.productId) ||
+                !(entry.updateTime instanceof admin.firestore.Timestamp)
+              ) {
+                continue;
+              }
+
+              const cartItemRef = admin
+                .firestore()
+                .collection("users")
+                .doc(userId)
+                .collection("cart")
+                .doc(entry.productId);
+
+              const cartItemSnapshot = await transaction.get(cartItemRef);
+
+              if (
+                cartItemSnapshot.exists &&
+                cartItemSnapshot.updateTime &&
+                cartItemSnapshot.updateTime.isEqual(entry.updateTime)
+              ) {
+                cartEntriesToDelete.push(cartItemRef);
+              }
+            }
+
             // Convert reserved inventory into sold inventory.
             for (const { item, productRef } of paymentInventoryItems) {
               transaction.update(productRef, {
@@ -2718,6 +2915,11 @@ exports.stripeWebhook = onRequest(
                   -item.quantity,
                 ),
               });
+            }
+
+            // Remove only unchanged cart entries included in this purchase.
+            for (const cartItemRef of cartEntriesToDelete) {
+              transaction.delete(cartItemRef);
             }
 
             // Confirm the order and complete its checkout attempt atomically.
@@ -2733,6 +2935,11 @@ exports.stripeWebhook = onRequest(
               inventoryStatus: "sold",
               completedAt: admin.firestore.FieldValue.serverTimestamp(),
             });
+
+            // Unlock checkout after successful payment confirmation.
+            if (ownsActiveCheckout) {
+              transaction.delete(activeCheckoutRef);
+            }
 
             return "confirmed";
           });

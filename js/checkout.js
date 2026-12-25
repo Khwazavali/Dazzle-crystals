@@ -296,6 +296,17 @@ document.addEventListener("DOMContentLoaded", async function () {
       // Store verified order data for receipt generation
       verifiedReceiptOrder = order;
 
+      // Refresh the cart count after verified payment confirmation.
+      try {
+        const remainingCart = await loadCart(user.uid);
+
+        if (cartCount) {
+          cartCount.textContent = remainingCart.length;
+        }
+      } catch (cartError) {
+        console.error("Failed to refresh cart after payment:", cartError);
+      }
+
       console.log("Verified paid order:", order.orderId);
     } catch (error) {
       console.error("Payment verification failed:", error);
