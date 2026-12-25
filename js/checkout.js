@@ -188,6 +188,21 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   // NEXT BUTTON
   nextBtn.addEventListener("click", function () {
+    // Prevent checkout when the cart is empty
+    if (cart.length === 0) {
+      alert("Your cart is empty. Please add products before checkout.");
+      window.location.href = "cart.html";
+      return;
+    }
+
+    // Validate shipping details before proceeding
+    validateForm();
+
+    if (nextBtn.disabled) {
+      alert("Please enter valid shipping details.");
+      return;
+    }
+
     step1.style.display = "none";
     step2.style.display = "block";
 
@@ -219,76 +234,92 @@ document.addEventListener("DOMContentLoaded", async function () {
   const paymentResult = urlParams.get("payment");
   const stripeSessionId = urlParams.get("session_id");
 
-  if (paymentResult === "success") {
-    const verifyReturnedPayment = async () => {
-      try {
-        // Wait for Firebase Authentication to initialize
-        await auth.authStateReady();
+  // Prevent overlapping payment-verification requests.
+  let isVerifyingPayment = false;
 
-        const user = auth.currentUser;
+  const verifyReturnedPayment = async (sessionId) => {
+    if (isVerifyingPayment) return;
 
-        if (!user) {
-          alert("Please sign in to verify your payment.");
-          return;
-        }
+    isVerifyingPayment = true;
 
-        // Allow time for Stripe's webhook to confirm the payment
-        let order = null;
+    try {
+      // Wait for Firebase Authentication to initialize
+      await auth.authStateReady();
 
-        for (let attempt = 0; attempt < 6; attempt++) {
-          order = await getVerifiedPaidOrder(user.uid, stripeSessionId);
+      const user = auth.currentUser;
 
-          if (order) {
-            break;
-          }
-
-          // Wait 2 seconds before checking again
-          if (attempt < 5) {
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-          }
-        }
-
-        if (!order) {
-          alert(
-            "Your payment confirmation is still pending. Please check your order history shortly.",
-          );
-          return;
-        }
-
-        // Display confirmation only for verified paid orders
-        step1.style.display = "none";
-        step2.style.display = "none";
-
-        if (step3) {
-          step3.hidden = false;
-          step3.style.display = "block";
-        }
-
-        if (stepIndicator3) {
-          stepIndicator3.classList.add("active");
-        }
-
-        if (orderIdText) {
-          orderIdText.textContent = order.orderId;
-        }
-
-        // Store verified order data for receipt generation
-        verifiedReceiptOrder = order;
-
-        console.log("Verified paid order:", order.orderId);
-      } catch (error) {
-        console.error("Payment verification failed:", error);
-        alert(
-          "Unable to verify your payment right now. Please try again later.",
-        );
+      if (!user) {
+        alert("Please sign in to verify your payment.");
+        return;
       }
-    };
 
-    verifyReturnedPayment();
+      // Allow time for Stripe's webhook to confirm the payment
+      let order = null;
+
+      for (let attempt = 0; attempt < 6; attempt++) {
+        order = await getVerifiedPaidOrder(user.uid, sessionId);
+
+        if (order) {
+          break;
+        }
+
+        // Wait 2 seconds before checking again
+        if (attempt < 5) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      }
+
+      if (!order) {
+        alert(
+          "Your payment confirmation is still pending. Please check your order history shortly.",
+        );
+        return;
+      }
+
+      // Display confirmation only for verified paid orders
+      step1.style.display = "none";
+      step2.style.display = "none";
+
+      if (step3) {
+        step3.hidden = false;
+        step3.style.display = "block";
+      }
+
+      if (stepIndicator3) {
+        stepIndicator3.classList.add("active");
+      }
+
+      if (orderIdText) {
+        orderIdText.textContent = order.orderId;
+      }
+
+      // Store verified order data for receipt generation
+      verifiedReceiptOrder = order;
+
+      console.log("Verified paid order:", order.orderId);
+    } catch (error) {
+      console.error("Payment verification failed:", error);
+      alert("Unable to verify your payment right now. Please try again later.");
+    } finally {
+      isVerifyingPayment = false;
+    }
+  };
+
+  // Verify payments after returning from Stripe.
+  if (paymentResult === "success" || paymentResult === "return") {
+    if (
+      typeof stripeSessionId === "string" &&
+      /^cs_(test_|live_)[A-Za-z0-9]+$/.test(stripeSessionId)
+    ) {
+      verifyReturnedPayment(stripeSessionId);
+    } else {
+      console.error("Invalid Stripe Session ID in payment return URL.");
+      alert("Unable to verify this payment. Please check your order history.");
+    }
   }
 
   // Checkout remains disabled until sandbox testing is authorized
-  const checkoutEnabled = false;
+  const checkoutEnabled = true;
 
   // Control the payment button using the checkout safety switch
   payBtn.disabled = !checkoutEnabled;
@@ -325,8 +356,59 @@ document.addEventListener("DOMContentLoaded", async function () {
         zip: zip.value.trim(),
       };
 
+      // Keep the same attempt ID only for identical checkout details.
+      const checkoutAttemptKey = "dazzle_checkout_attempt_id";
+      const checkoutFingerprintKey = "dazzle_checkout_fingerprint";
+
+      const checkoutFingerprint = JSON.stringify({
+        userId: user.uid,
+        cart: cart
+          .map((item) => ({
+            id: String(item.id),
+            quantity:
+              Number.isSafeInteger(Number(item.quantity)) &&
+              Number(item.quantity) > 0
+                ? Number(item.quantity)
+                : 1,
+          }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+        shipping: shippingDetails,
+      });
+
+      // Persist the checkout attempt across navigation and browser sessions.
+      // The fingerprint includes the authenticated user and checkout details.
+
+      let checkoutAttemptId = localStorage.getItem(checkoutAttemptKey);
+      let previousFingerprint = localStorage.getItem(checkoutFingerprintKey);
+
+      // Migrate an existing same-tab checkout attempt once.
+      if (!checkoutAttemptId) {
+        const sessionAttemptId = sessionStorage.getItem(checkoutAttemptKey);
+        const sessionFingerprint = sessionStorage.getItem(
+          checkoutFingerprintKey,
+        );
+
+        if (sessionAttemptId && sessionFingerprint === checkoutFingerprint) {
+          checkoutAttemptId = sessionAttemptId;
+          previousFingerprint = sessionFingerprint;
+
+          localStorage.setItem(checkoutAttemptKey, checkoutAttemptId);
+          localStorage.setItem(checkoutFingerprintKey, previousFingerprint);
+        }
+      }
+
+      if (!checkoutAttemptId || previousFingerprint !== checkoutFingerprint) {
+        checkoutAttemptId = crypto.randomUUID();
+
+        // Store the fingerprint first, then publish the new attempt ID.
+        // Other tabs should treat the ID as the final committed value.
+        localStorage.setItem(checkoutFingerprintKey, checkoutFingerprint);
+        localStorage.setItem(checkoutAttemptKey, checkoutAttemptId);
+      }
+
       const checkoutRequest = {
         shipping: shippingDetails,
+        checkoutAttemptId: checkoutAttemptId,
       };
 
       // Firebase Checkout endpoint
@@ -350,42 +432,123 @@ document.addEventListener("DOMContentLoaded", async function () {
         });
 
         if (!response.ok) {
-          throw new Error("Unable to start secure checkout.");
-        }
+          const errorData = await response.json().catch(() => ({}));
 
+          const error = new Error(
+            errorData.error || "Unable to start secure checkout.",
+          );
+
+          error.code = errorData.code || null;
+          error.status = response.status;
+
+          // An existing checkout is still being initialized.
+          // Preserve its attempt ID so the customer can retry safely.
+          if (error.code === "CHECKOUT_ATTEMPT_PROCESSING") {
+            error.message =
+              "Your secure checkout is still being prepared. Please wait a few seconds, then click Pay Securely again.";
+          }
+
+          // Rotate only when the old attempt is definitively unusable.
+          // Never rotate automatically for uncertain or processing states.
+          const retryableAttemptCodes = [
+            "CHECKOUT_ATTEMPT_CONFLICT",
+            "CHECKOUT_SESSION_EXPIRED",
+            "CHECKOUT_STRIPE_REJECTED",
+            "CHECKOUT_ATTEMPT_FAILED",
+            "CHECKOUT_PREVIOUS_RELEASED",
+          ];
+          if (retryableAttemptCodes.includes(error.code)) {
+            // Clear only the attempt associated with this failed request.
+            // Another browser tab may have already created a newer attempt.
+            const storedAttemptId = localStorage.getItem(checkoutAttemptKey);
+
+            if (storedAttemptId === checkoutRequest.checkoutAttemptId) {
+              localStorage.removeItem(checkoutAttemptKey);
+              localStorage.removeItem(checkoutFingerprintKey);
+            }
+          }
+
+          throw error;
+        }
         return await response.json();
       };
 
       // Redirect customer to Stripe's hosted payment page
-      const redirectToStripe = (checkoutSession) => {
-        if (!checkoutSession?.url) {
-          throw new Error("Stripe payment URL is missing.");
-        }
+      // Stripe publishable key will be configured before sandbox testing.
+      const stripePublishableKey =
+        "pk_test_51UkQvv4jzkTmTOAiLNAFlYj2uRm7QjzgocqzdPwGpMdn61XKUjf5yGuOuzn31DHRUiYVDCaSLMcSjLPdtin3H8sT00Sb7lUezi";
 
-        const paymentUrl = new URL(checkoutSession.url);
+      // Mount Stripe Embedded Checkout inside the payment step.
+      let embeddedCheckout = null;
 
+      const mountEmbeddedCheckout = async (checkoutSession) => {
+        // A valid Stripe Session ID is required for payment verification.
         if (
-          paymentUrl.protocol !== "https:" ||
-          paymentUrl.hostname !== "checkout.stripe.com"
+          typeof checkoutSession?.sessionId !== "string" ||
+          !/^cs_(test_|live_)[A-Za-z0-9]+$/.test(checkoutSession.sessionId)
         ) {
-          throw new Error("Invalid Stripe payment URL.");
+          throw new Error("Valid Stripe Checkout Session ID is missing.");
+        }
+        if (
+          !checkoutSession?.clientSecret ||
+          typeof checkoutSession.clientSecret !== "string"
+        ) {
+          throw new Error("Stripe Embedded Checkout client secret is missing.");
         }
 
-        window.location.assign(paymentUrl.href);
+        if (!stripePublishableKey) {
+          throw new Error("Stripe publishable key is not configured.");
+        }
+
+        if (typeof window.Stripe !== "function") {
+          throw new Error("Stripe.js failed to load.");
+        }
+
+        const container = document.getElementById("stripe-checkout-container");
+
+        if (!container) {
+          throw new Error("Stripe payment container was not found.");
+        }
+
+        if (embeddedCheckout) {
+          embeddedCheckout.destroy();
+          embeddedCheckout = null;
+        }
+
+        const stripe = window.Stripe(stripePublishableKey);
+
+        embeddedCheckout = await stripe.initEmbeddedCheckout({
+          clientSecret: checkoutSession.clientSecret,
+
+          // Stripe notifies us when Embedded Checkout completes.
+          onComplete: async () => {
+            console.log("Embedded Checkout completed. Verifying payment...");
+
+            await verifyReturnedPayment(checkoutSession.sessionId);
+          },
+        });
+
+        embeddedCheckout.mount("#stripe-checkout-container");
+
+        // Stripe's embedded form handles payment submission.
+        payBtn.style.display = "none";
       };
 
       console.log("Firebase authentication successful.");
 
-      // Start Stripe Checkout when the Pay button is enabled
+      // Start Stripe Embedded Checkout when the Pay button is enabled.
       const startStripeCheckout = async () => {
         const checkoutSession = await sendCheckoutRequest();
-        redirectToStripe(checkoutSession);
+        await mountEmbeddedCheckout(checkoutSession);
       };
 
       await startStripeCheckout();
     } catch (error) {
       console.error("Stripe checkout error:", error);
-      alert("Unable to start secure checkout. Please try again.");
+
+      alert(
+        error.message || "Unable to start secure checkout. Please try again.",
+      );
     } finally {
       isPlacingOrder = false;
       payBtn.disabled = !checkoutEnabled;

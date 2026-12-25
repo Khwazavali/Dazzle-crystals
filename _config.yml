@@ -1,0 +1,9 @@
+exclude:
+  - functions/
+  - firebase-admin-setup/
+  - firebase.json
+  - .firebaserc
+  - .gitignore
+  - node_modules/
+  - firebase-debug.log
+  - firebase-debug.*.log

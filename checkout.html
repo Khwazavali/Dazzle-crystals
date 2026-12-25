@@ -150,14 +150,19 @@
             <h2>Secure Payment</h2>
 
             <p id="stripe-payment-message">
-              Your payment will be processed securely through Stripe. You will
-              be redirected to Stripe to complete your purchase.
+              Enter your payment details securely below. Payments are processed
+              by Stripe.
             </p>
+
+            <!-- Stripe Embedded Checkout mounts here -->
+            <div id="stripe-checkout-container"></div>
 
             <div class="payment-actions">
               <button id="back-btn" class="secondary-btn">← Previous</button>
 
-              <button id="pay-btn" class="primary-btn" disabled>Proceed to Secure Payment</button>
+              <button id="pay-btn" class="primary-btn" disabled>
+                Load Secure Payment Form
+              </button>
             </div>
           </div>
         </div>
@@ -405,6 +410,8 @@
       </a>
     </div>
 
+    <!-- Stripe.js for Embedded Checkout -->
+    <script src="https://js.stripe.com/v3/"></script>
     <script type="module" src="js/script.js"></script>
     <script type="module" src="js/auth.js"></script>
     <script type="module" src="js/checkout.js"></script>
