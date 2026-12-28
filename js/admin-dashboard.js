@@ -1890,11 +1890,14 @@ async function loadAdminOrders() {
     ordersSnapshot.forEach((orderDoc) => {
       const order = orderDoc.data();
 
+      // Support Stripe orders and legacy customer records.
+      const customer = order.shipping || order.customer || {};
+
       const row = document.createElement("tr");
 
       const values = [
         order.orderId ?? orderDoc.id,
-        order.customer?.name ?? "N/A",
+        customer.name || "N/A",
         order.date ?? "N/A",
         `$${Number(order.total ?? 0).toFixed(2)}`,
         order.status ?? "Processing",
@@ -1911,7 +1914,24 @@ async function loadAdminOrders() {
 
       const statusSelect = document.createElement("select");
 
-      const statuses = ["Processing", "Shipped", "Delivered", "Cancelled"];
+      // Define allowed fulfillment transitions for paid orders.
+      const allowedTransitions = {
+        Confirmed: ["Processing", "Shipped"],
+        Processing: ["Shipped"],
+        Shipped: ["Delivered"],
+        Delivered: [],
+      };
+
+      const currentStatus = order.status || "Unknown";
+      const isPaid = order.paymentStatus === "paid";
+
+      // Unpaid and unverified orders remain read-only.
+      const nextStatuses = isPaid
+        ? allowedTransitions[currentStatus] || []
+        : [];
+
+      // Always display the actual current order status.
+      const statuses = [currentStatus, ...nextStatuses];
 
       statuses.forEach((status) => {
         const option = document.createElement("option");
@@ -1920,8 +1940,11 @@ async function loadAdminOrders() {
         statusSelect.appendChild(option);
       });
 
-      // Display the current order status
-      statusSelect.value = order.status ?? "Processing";
+      // Display the current order status.
+      statusSelect.value = currentStatus;
+
+      // Disable fulfillment changes when no transitions are allowed.
+      statusSelect.disabled = nextStatuses.length === 0;
 
       statusSelect.style.padding = "8px";
       statusSelect.style.borderRadius = "6px";
@@ -1929,35 +1952,44 @@ async function loadAdminOrders() {
 
       // Save the selected order status to Firestore
       statusSelect.addEventListener("change", async () => {
-        const previousStatus = order.status ?? "Processing";
+        const previousStatus = order.status || "Unknown";
         const newStatus = statusSelect.value;
 
         if (newStatus === previousStatus) return;
 
+        // Validate payment and the requested fulfillment transition.
+        const validTransitions = allowedTransitions[previousStatus] || [];
+
+        if (
+          order.paymentStatus !== "paid" ||
+          !validTransitions.includes(newStatus)
+        ) {
+          statusSelect.value = previousStatus;
+          alert("This order status transition is not allowed.");
+          return;
+        }
+
         statusSelect.disabled = true;
 
         try {
-          // Use the actual Firestore document reference
+          // Update fulfillment status without changing payment data.
           await updateDoc(orderDoc.ref, {
             status: newStatus,
           });
 
-          // Update the local order data
           order.status = newStatus;
 
-          // Update the Status column
-          row.children[4].textContent = newStatus;
+          // Refresh the table and available status transitions.
+          await loadAdminOrders();
 
           console.log("Order status updated:", order.orderId, newStatus);
         } catch (error) {
           console.error("Unable to update order status:", error);
 
-          // Restore the previous status if saving fails
           statusSelect.value = previousStatus;
+          statusSelect.disabled = false;
 
           alert("Unable to update order status. Please try again.");
-        } finally {
-          statusSelect.disabled = false;
         }
       });
 
@@ -1988,20 +2020,21 @@ async function loadAdminOrders() {
 
         const details = [
           ["Order ID", order.orderId ?? orderDoc.id],
-          ["Customer", order.customer?.name ?? "N/A"],
-          ["Email", order.customer?.email ?? "N/A"],
-          ["Phone", order.customer?.phone ?? "N/A"],
+          ["Customer", customer.name || "N/A"],
+          ["Email", customer.email || "N/A"],
+          ["Phone", customer.phone || "N/A"],
           [
             "Address",
             [
-              order.customer?.address,
-              order.customer?.city,
-              order.customer?.state,
-              order.customer?.zip,
+              customer.street || customer.address,
+              customer.city,
+              customer.state,
+              customer.zip,
             ]
               .filter(Boolean)
               .join(", "),
           ],
+          ["Payment Status", order.paymentStatus ?? "Unverified"],
           ["Date", order.date ?? "N/A"],
           ["Status", order.status ?? "Processing"],
           ["Subtotal", `$${Number(order.subtotal ?? 0).toFixed(2)}`],

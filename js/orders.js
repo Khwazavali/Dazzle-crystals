@@ -30,9 +30,11 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   loadOrders(currentUser.uid).then((orders) => {
+    // Only display successfully paid orders in customer order history.
+    const paidOrders = orders.filter((order) => order.paymentStatus === "paid");
 
-  if (orders.length === 0) {
-    container.innerHTML = `
+    if (paidOrders.length === 0) {
+      container.innerHTML = `
             <div class="empty-orders">
 
                 <i class="fa-solid fa-box-open"></i>
@@ -48,33 +50,33 @@ document.addEventListener("DOMContentLoaded", () => {
             </div>
         `;
 
-    return;
-  }
+      return;
+    }
 
-  const totalOrders = orders.length;
+    const totalOrders = paidOrders.length;
 
-  const totalSpent = orders.reduce((sum, order) => {
-    return sum + order.total;
-  }, 0);
+    const totalSpent = paidOrders.reduce((sum, order) => {
+      return sum + order.total;
+    }, 0);
 
-  const totalOrdersElement = document.getElementById("total-orders");
+    const totalOrdersElement = document.getElementById("total-orders");
 
-  const totalSpentElement = document.getElementById("total-spent");
+    const totalSpentElement = document.getElementById("total-spent");
 
-  totalOrdersElement.textContent = totalOrders;
+    totalOrdersElement.textContent = totalOrders;
 
-  totalSpentElement.textContent = "$" + totalSpent.toFixed(2);
+    totalSpentElement.textContent = "$" + totalSpent.toFixed(2);
 
-  orders.reverse().forEach((order) => {
-    const card = document.createElement("div");
+    paidOrders.reverse().forEach((order) => {
+      const card = document.createElement("div");
 
-    card.classList.add("order-card");
+      card.classList.add("order-card");
 
-    const productNames = order.items
-      .map((item) => `<li>${item.name}</li>`)
-      .join("");
+      const productNames = order.items
+        .map((item) => `<li>${item.name}</li>`)
+        .join("");
 
-    card.innerHTML = `
+      card.innerHTML = `
 
 <div class="order-row">
 
@@ -117,14 +119,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
 `;
 
-    container.appendChild(card);
-    const receiptBtn = card.querySelector(".download-receipt-btn");
+      container.appendChild(card);
+      const receiptBtn = card.querySelector(".download-receipt-btn");
 
-    receiptBtn.addEventListener("click", () => {
-      generateReceipt(order);
+      receiptBtn.addEventListener("click", () => {
+        generateReceipt(order);
+      });
     });
-  });
-      function generateReceipt(order) {
+    function generateReceipt(order) {
+      // Prevent receipt generation for unpaid orders.
+      if (!order || order.paymentStatus !== "paid") {
+        alert("A verified payment is required to download a receipt.");
+        return;
+      }
+
       const { jsPDF } = window.jspdf;
 
       const doc = new jsPDF();
@@ -190,9 +198,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
         doc.text(today, 14, 71);
 
-        doc.text("Card •••• 1234", 70, 71);
+        doc.text("Paid", 70, 71);
 
-        doc.text(`${order.items.length} pieces`, 125, 71);
+        const totalQuantity = order.items.reduce(
+          (sum, item) => sum + (item.quantity ?? 1),
+          0,
+        );
+
+        doc.text(`${totalQuantity} pieces`, 125, 71);
 
         // =========================
         // CUSTOMER INFO
@@ -205,16 +218,19 @@ document.addEventListener("DOMContentLoaded", () => {
         doc.setFontSize(13);
         doc.setTextColor(0);
 
-        doc.text(order.customer.name, 20, 94);
+        // Support Stripe shipping details and legacy customer records.
+        const customer = order.shipping || order.customer || {};
+
+        doc.text(customer.name || "Not available", 20, 94);
 
         doc.setFont("helvetica", "normal");
         doc.setFontSize(11);
         doc.setTextColor(60);
 
-        doc.text(`${order.customer.email} · ${order.customer.phone}`, 20, 103);
+        doc.text(`${customer.email || ""} · ${customer.phone || ""}`, 20, 103);
 
         doc.text(
-          `${order.customer.address}, ${order.customer.city}, ${order.customer.state} ${order.customer.zip}`,
+          `${customer.street || customer.address || ""}, ${customer.city || ""}, ${customer.state || ""} ${customer.zip || ""}`,
           20,
           112,
         );
@@ -267,7 +283,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
           doc.setFont("helvetica", "normal");
 
-          doc.text("1", 148, y);
+          doc.text(String(item.quantity ?? 1), 148, y);
 
           doc.text(`$${item.price}`, 170, y);
 
@@ -374,5 +390,5 @@ document.addEventListener("DOMContentLoaded", () => {
 
       logo.src = "images/ReceiptLogo.png";
     }
-});
+  });
 });

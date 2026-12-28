@@ -7,3 +7,4 @@ exclude:
   - node_modules/
   - firebase-debug.log
   - firebase-debug.*.log
+  - firestore.rules

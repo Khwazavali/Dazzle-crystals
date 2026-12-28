@@ -1,0 +1,92 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Check whether the signed-in user is an admin
+    function isAdmin() {
+      return request.auth != null
+             && request.auth.token.admin == true;
+    }
+
+    // Users can access their own profile
+    match /users/{userId} {
+      allow read, write: if request.auth != null
+                         && request.auth.uid == userId;
+    }
+
+    // Public product catalog
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // User-specific cart
+    match /users/{userId}/cart/{cartItemId} {
+      allow read, write: if request.auth != null
+                         && request.auth.uid == userId;
+    }
+
+    // User-specific wishlist
+    match /users/{userId}/wishlist/{wishlistItemId} {
+      allow read, write: if request.auth != null
+                         && request.auth.uid == userId;
+    }
+
+    // Checkout attempts are managed only by the trusted Firebase backend
+    match /users/{userId}/checkoutAttempts/{attemptId} {
+
+      // Customers cannot read or modify internal checkout tracking
+      allow read, write: if false;
+    }
+
+    // Orders are managed by the trusted Firebase backend.
+    match /users/{userId}/orders/{orderId} {
+
+      // Customers can read their own orders.
+      // Admins can also read orders.
+      allow read: if (request.auth != null
+                      && request.auth.uid == userId)
+                      || isAdmin();
+
+      // Prevent client-side order creation and deletion.
+      allow create, delete: if false;
+
+      // Allow only valid admin fulfillment status updates.
+      allow update: if isAdmin()
+
+        // Only verified paid orders can be fulfilled.
+        && resource.data.paymentStatus == "paid"
+
+        // Only the status field can be modified.
+        && request.resource.data.diff(resource.data)
+             .affectedKeys().hasOnly(["status"])
+
+        // Enforce valid fulfillment transitions.
+        && (
+          (
+            resource.data.status == "Confirmed"
+            && request.resource.data.status in [
+              "Processing", "Shipped"
+            ]
+          )
+          ||
+          (
+            resource.data.status == "Processing"
+            && request.resource.data.status == "Shipped"
+          )
+          ||
+          (
+            resource.data.status == "Shipped"
+            && request.resource.data.status == "Delivered"
+          )
+        );
+    }
+
+    // Allow admins to retrieve orders across all customers
+    match /{path=**}/orders/{orderId} {
+      allow read: if isAdmin();
+    }
+  }
+}
