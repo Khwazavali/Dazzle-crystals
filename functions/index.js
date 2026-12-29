@@ -1748,37 +1748,79 @@ exports.createCheckoutSession = onRequest(
         });
 
         if (!recoveryAllowed) {
-          // An old attempt can be retired only after Stripe confirms
-          // it is expired and unpaid, and Firestore confirms release.
+          // Retire an expired checkout only after verifying
+          // Stripe payment status and Firestore inventory release.
           if (
             existingSession.status === "expired" &&
             existingSession.payment_status === "unpaid"
           ) {
-            const [latestAttemptSnapshot, latestOrderSnapshot] =
-              await Promise.all([
-                checkoutAttemptRef.get(),
-                existingOrderRef.get(),
-              ]);
+            const expiredCheckoutCleared = await db.runTransaction(
+              async (transaction) => {
+                const latestAttemptSnapshot =
+                  await transaction.get(checkoutAttemptRef);
 
-            if (latestAttemptSnapshot.exists && latestOrderSnapshot.exists) {
-              const latestAttempt = latestAttemptSnapshot.data();
-              const latestOrder = latestOrderSnapshot.data();
+                const latestOrderSnapshot =
+                  await transaction.get(existingOrderRef);
 
-              if (
-                latestAttempt.userId === userId &&
-                latestAttempt.orderId === attemptClaim.orderId &&
-                latestAttempt.stripeSessionId === existingSession.id &&
-                latestOrder.userId === userId &&
-                latestOrder.checkoutAttemptId === checkoutAttemptId &&
-                latestOrder.stripeSessionId === existingSession.id &&
-                isReleasedCheckout(latestAttempt, latestOrder)
-              ) {
-                return res.status(409).json({
-                  code: "CHECKOUT_SESSION_EXPIRED",
-                  error:
-                    "Your previous checkout expired. Please click Pay Securely again to start a new checkout.",
-                });
-              }
+                const latestActiveSnapshot =
+                  await transaction.get(activeCheckoutRef);
+
+                // Both checkout records must still exist.
+                if (
+                  !latestAttemptSnapshot.exists ||
+                  !latestOrderSnapshot.exists
+                ) {
+                  return false;
+                }
+
+                const latestAttempt = latestAttemptSnapshot.data();
+                const latestOrder = latestOrderSnapshot.data();
+
+                // Verify checkout identity, session and inventory state.
+                if (
+                  latestAttempt.userId !== userId ||
+                  latestAttempt.orderId !== attemptClaim.orderId ||
+                  latestAttempt.fingerprint !== checkoutFingerprint ||
+                  latestAttempt.stripeSessionId !== existingSession.id ||
+                  latestOrder.userId !== userId ||
+                  latestOrder.orderId !== attemptClaim.orderId ||
+                  latestOrder.checkoutAttemptId !== checkoutAttemptId ||
+                  latestOrder.stripeSessionId !== existingSession.id ||
+                  !isReleasedCheckout(latestAttempt, latestOrder)
+                ) {
+                  return false;
+                }
+
+                // Another request may have already cleared the coordinator.
+                if (!latestActiveSnapshot.exists) {
+                  return true;
+                }
+
+                const latestActive = latestActiveSnapshot.data();
+
+                // Never delete a newer or unrelated checkout coordinator.
+                if (
+                  latestActive.userId !== userId ||
+                  latestActive.checkoutAttemptId !== checkoutAttemptId ||
+                  latestActive.orderId !== attemptClaim.orderId ||
+                  latestActive.fingerprint !== checkoutFingerprint
+                ) {
+                  return false;
+                }
+
+                // All reads and verification checks are complete.
+                transaction.delete(activeCheckoutRef);
+
+                return true;
+              },
+            );
+
+            if (expiredCheckoutCleared) {
+              return res.status(409).json({
+                code: "CHECKOUT_SESSION_EXPIRED",
+                error:
+                  "Your previous checkout expired. Please click Pay Securely again to start a new checkout.",
+              });
             }
           }
 
