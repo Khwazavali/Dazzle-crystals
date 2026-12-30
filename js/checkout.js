@@ -296,6 +296,23 @@ document.addEventListener("DOMContentLoaded", async function () {
       // Store verified order data for receipt generation
       verifiedReceiptOrder = order;
 
+      // Clear only the checkout attempt associated with the verified paid order.
+      const completedAttemptId = order.checkoutAttemptId;
+
+      if (
+        typeof completedAttemptId === "string" &&
+        completedAttemptId.length > 0
+      ) {
+        for (const storage of [localStorage, sessionStorage]) {
+          if (
+            storage.getItem("dazzle_checkout_attempt_id") === completedAttemptId
+          ) {
+            storage.removeItem("dazzle_checkout_attempt_id");
+            storage.removeItem("dazzle_checkout_fingerprint");
+          }
+        }
+      }
+
       // Refresh the cart count after verified payment confirmation.
       try {
         const remainingCart = await loadCart(user.uid);

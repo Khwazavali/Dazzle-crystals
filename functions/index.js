@@ -818,6 +818,45 @@ exports.createCheckoutSession = onRequest(
             };
           }
 
+          // Recognize a completed checkout whose active coordinator
+          // has already been removed by the payment webhook.
+          if (
+            existingAttempt.status === "completed" &&
+            existingAttempt.inventoryStatus === "sold" &&
+            !activeCheckout
+          ) {
+            const completedOrderRef = db
+              .collection("users")
+              .doc(userId)
+              .collection("orders")
+              .doc(existingAttempt.orderId);
+
+            const completedOrderSnapshot =
+              await transaction.get(completedOrderRef);
+
+            const completedOrder = completedOrderSnapshot.exists
+              ? completedOrderSnapshot.data()
+              : null;
+
+            if (
+              completedOrder &&
+              completedOrder.userId === userId &&
+              completedOrder.orderId === existingAttempt.orderId &&
+              completedOrder.checkoutAttemptId === checkoutAttemptId &&
+              completedOrder.paymentStatus === "paid" &&
+              completedOrder.inventoryStatus === "sold" &&
+              typeof existingAttempt.stripeSessionId === "string" &&
+              /^cs_(test_|live_)[A-Za-z0-9]+$/.test(
+                existingAttempt.stripeSessionId,
+              ) &&
+              completedOrder.stripeSessionId === existingAttempt.stripeSessionId
+            ) {
+              return {
+                outcome: "completed_attempt_recovered",
+              };
+            }
+          }
+
           // Never recover a stale attempt after ownership has changed.
           if (
             !activeCheckout ||
@@ -903,6 +942,14 @@ exports.createCheckoutSession = onRequest(
           code: "CHECKOUT_PREVIOUS_RELEASED",
           error:
             "Your previous incomplete checkout has been safely cleared. Please click Pay Securely again.",
+        });
+      }
+
+      if (attemptClaim.outcome === "completed_attempt_recovered") {
+        return res.status(409).json({
+          code: "CHECKOUT_PREVIOUS_RELEASED",
+          error:
+            "Your previous checkout was already completed. Please click Pay Securely again to start a new checkout.",
         });
       }
 
