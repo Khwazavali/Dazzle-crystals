@@ -1176,6 +1176,22 @@ editForm.addEventListener("submit", async (event) => {
 
       const latestData = latestSnapshot.data();
 
+      // Protect inventory already reserved by active checkouts.
+      const reservedStock =
+        latestData.reservedStock === undefined ? 0 : latestData.reservedStock;
+
+      if (!Number.isSafeInteger(reservedStock) || reservedStock < 0) {
+        throw new Error(
+          "Invalid inventory reservation. Please contact support.",
+        );
+      }
+
+      if (stock < reservedStock) {
+        throw new Error(
+          `Stock cannot be lower than the reserved quantity (${reservedStock}).`,
+        );
+      }
+
       const latestImages = [
         latestData.image,
         ...(Array.isArray(latestData.gallery) ? latestData.gallery : []),

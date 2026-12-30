@@ -18,9 +18,31 @@ service cloud.firestore {
 
     // Public product catalog
     match /products/{productId} {
-      allow read: if true;
-      allow create, update, delete: if isAdmin();
-    }
+  allow read: if true;
+
+  // New products must have valid stock and no reservations.
+  allow create: if isAdmin()
+    && request.resource.data.stock is int
+    && request.resource.data.stock >= 0
+    && request.resource.data.get("reservedStock", 0) is int
+    && request.resource.data.get("reservedStock", 0) == 0;
+
+  // Admin updates must preserve active inventory reservations.
+  allow update: if isAdmin()
+    && request.resource.data.stock is int
+    && request.resource.data.stock >= 0
+    && resource.data.get("reservedStock", 0) is int
+    && resource.data.get("reservedStock", 0) >= 0
+    && !request.resource.data.diff(resource.data)
+      .affectedKeys().hasAny(["reservedStock"])
+    && request.resource.data.stock >=
+      resource.data.get("reservedStock", 0);
+
+  // Products with active reservations cannot be deleted.
+  allow delete: if isAdmin()
+    && resource.data.get("reservedStock", 0) is int
+    && resource.data.get("reservedStock", 0) == 0;
+}
 
     // User-specific cart
     match /users/{userId}/cart/{cartItemId} {
